@@ -27,9 +27,10 @@
   const PDF_ROOT_ATTR = 'data-autodark-pdf';
   const PDF_TOOLBAR_HEIGHT_PX = 56;
   const PDF_INVERT_AMOUNT = 0.92;
-  const PDF_MARGIN_MIN = 34;
+  // Matches Chrome's native PDF margin/sidebar (#28292a) and page drop-shadow ramp (rgb 29..38).
+  const PDF_MARGIN_MIN = 22;
   const PDF_MARGIN_MAX = 58;
-  const PDF_MARGIN_DARK_HEX = '#1c1d20';
+  const PDF_MARGIN_DARK_HEX = '#28292a';
   const ROOT_ATTR = 'data-autodark';
   const FILL_ATTR = 'data-autodark-fill';
   const MONO_LOGO_ATTR = 'data-autodark-mono-logo';
