@@ -51,17 +51,23 @@ describe('dynamic theme engine CSS builder', () => {
     assert.equal(theme.isMonochromeDarkLogoPixels(opaqueDark), false);
   });
 
-  it('builds toolbar-safe, print-hidden backdrop-filter CSS for Chrome PDFs', () => {
+  it('builds toolbar-safe, margin-preserving SVG backdrop-filter CSS for Chrome PDFs', () => {
     const defaultPdfCss = theme.buildPdfCss({ brightness: 100, contrast: 100, warmth: 0 });
     assert.match(defaultPdfCss, /inset:\s*56px 0 0 0 !important;/);
     assert.match(defaultPdfCss, /pointer-events:\s*none !important;/);
-    assert.match(defaultPdfCss, /backdrop-filter:\s*invert\(0\.92\) hue-rotate\(180deg\) !important;/);
+    assert.match(defaultPdfCss, /backdrop-filter:\s*url\(#autodark-pdf-filter\) !important;/);
     assert.match(defaultPdfCss, /@media print[\s\S]*display:\s*none !important;/);
 
     const warmPdfCss = theme.buildPdfCss({ brightness: 95, contrast: 105, warmth: 10 });
     assert.match(
       warmPdfCss,
-      /backdrop-filter:\s*invert\(0\.92\) hue-rotate\(180deg\) brightness\(95%\) contrast\(105%\) sepia\(10%\) !important;/,
+      /backdrop-filter:\s*url\(#autodark-pdf-filter\) brightness\(95%\) contrast\(105%\) sepia\(10%\) !important;/,
     );
+
+    const svgMarkup = theme.buildPdfSvgFilterMarkup();
+    assert.match(svgMarkup, /color-interpolation-filters="sRGB"/);
+    assert.match(svgMarkup, /slope="-0\.84" intercept="0\.92"/);
+    assert.match(svgMarkup, /type="hueRotate" values="180"/);
+    assert.match(svgMarkup, /<feMerge>/);
   });
 });

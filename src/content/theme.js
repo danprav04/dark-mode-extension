@@ -22,9 +22,14 @@
   const STYLE_ID = 'autodark-theme-style';
   const DYNAMIC_STYLE_ID = 'autodark-dynamic-rules';
   const PDF_OVERLAY_ID = 'autodark-pdf-overlay';
+  const PDF_SVG_ID = 'autodark-pdf-svg';
+  const PDF_FILTER_ID = 'autodark-pdf-filter';
   const PDF_ROOT_ATTR = 'data-autodark-pdf';
   const PDF_TOOLBAR_HEIGHT_PX = 56;
   const PDF_INVERT_AMOUNT = 0.92;
+  const PDF_MARGIN_MIN = 34;
+  const PDF_MARGIN_MAX = 58;
+  const PDF_MARGIN_DARK_HEX = '#1c1d20';
   const ROOT_ATTR = 'data-autodark';
   const FILL_ATTR = 'data-autodark-fill';
   const MONO_LOGO_ATTR = 'data-autodark-mono-logo';
@@ -301,15 +306,60 @@
     shadowRoots.clear();
   }
 
+  /**
+   * Builds an SVG filter that preserves Chrome's dark PDF margins/sidebar/scrollbar track
+   * (neutral RGB in [34..58], e.g. #282828/#323639) as dark charcoal while applying smooth
+   * hue-preserving inversion (invert(0.92) + hue-rotate(180deg)) to the PDF pages.
+   */
+  function buildPdfSvgFilterMarkup() {
+    const slope = Number((1 - 2 * PDF_INVERT_AMOUNT).toFixed(4)); // -0.84
+    const intercept = PDF_INVERT_AMOUNT; // 0.92
+    const maskTable = Array.from(
+      { length: 256 },
+      (_, i) => (i >= PDF_MARGIN_MIN && i <= PDF_MARGIN_MAX ? '1' : '0'),
+    ).join(' ');
+
+    return `<defs>
+  <filter id="${PDF_FILTER_ID}" color-interpolation-filters="sRGB" x="0%" y="0%" width="100%" height="100%">
+    <feComponentTransfer in="SourceGraphic" result="chMask">
+      <feFuncR type="table" tableValues="${maskTable}"/>
+      <feFuncG type="table" tableValues="${maskTable}"/>
+      <feFuncB type="table" tableValues="${maskTable}"/>
+      <feFuncA type="identity"/>
+    </feComponentTransfer>
+    <feColorMatrix in="chMask" type="matrix"
+      values="0 0 0 0 0
+              0 0 0 0 0
+              0 0 0 0 0
+              0.334 0.334 0.334 0 0" result="avgMask"/>
+    <feComponentTransfer in="avgMask" result="marginAlpha">
+      <feFuncA type="discrete" tableValues="0 0 0 0 0 0 0 0 0 1"/>
+    </feComponentTransfer>
+    <feFlood flood-color="${PDF_MARGIN_DARK_HEX}" flood-opacity="1" result="darkMarginColor"/>
+    <feComposite in="darkMarginColor" in2="marginAlpha" operator="in" result="darkMargin"/>
+    <feComponentTransfer in="SourceGraphic" result="inv">
+      <feFuncR type="linear" slope="${slope}" intercept="${intercept}"/>
+      <feFuncG type="linear" slope="${slope}" intercept="${intercept}"/>
+      <feFuncB type="linear" slope="${slope}" intercept="${intercept}"/>
+    </feComponentTransfer>
+    <feColorMatrix in="inv" type="hueRotate" values="180" result="darkPage"/>
+    <feMerge>
+      <feMergeNode in="darkPage"/>
+      <feMergeNode in="darkMargin"/>
+    </feMerge>
+  </filter>
+</defs>`;
+  }
+
   function buildPdfFilter(settings = {}) {
     const tuning = buildRootFilter(settings);
-    const base = `invert(${PDF_INVERT_AMOUNT}) hue-rotate(180deg)`;
+    const base = `url(#${PDF_FILTER_ID})`;
     return tuning !== 'none' ? `${base} ${tuning}` : base;
   }
 
   function buildPdfCss(settings = {}) {
     const pdfFilter = buildPdfFilter(settings);
-    return `/* AutoDark PDF Viewer — preserves Chrome's native dark toolbar and hue relationships */
+    return `/* AutoDark PDF Viewer — darkens pages while keeping toolbar, margins, and hues natural */
 @media screen {
   html[${PDF_ROOT_ATTR}="on"]:not(:has(:fullscreen)) #${PDF_OVERLAY_ID} {
     position: fixed !important;
@@ -336,6 +386,23 @@
     const html = doc.documentElement;
     if (!html) return false;
 
+    const mount = doc.body || html;
+
+    let svg = doc.getElementById(PDF_SVG_ID);
+    if (!svg && typeof doc.createElementNS === 'function') {
+      svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.id = PDF_SVG_ID;
+      svg.setAttribute('width', '0');
+      svg.setAttribute('height', '0');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('data-autodark-injected', '1');
+      svg.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;pointer-events:none;';
+      svg.innerHTML = buildPdfSvgFilterMarkup();
+      mount.appendChild(svg);
+    } else if (svg && doc.body && svg.parentNode !== doc.body) {
+      doc.body.appendChild(svg);
+    }
+
     const style = ensureStyleEl(doc, STYLE_ID);
     const css = buildPdfCss(settings);
     if (style.textContent !== css) {
@@ -343,7 +410,6 @@
     }
 
     let overlay = doc.getElementById(PDF_OVERLAY_ID);
-    const mount = doc.body || html;
     if (!overlay) {
       overlay = doc.createElement('div');
       overlay.id = PDF_OVERLAY_ID;
@@ -371,11 +437,10 @@
     const html = doc.documentElement;
     if (html) html.removeAttribute(PDF_ROOT_ATTR);
 
-    const overlay = doc.getElementById(PDF_OVERLAY_ID);
-    if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
-
-    const style = doc.getElementById(STYLE_ID);
-    if (style && style.parentNode) style.parentNode.removeChild(style);
+    for (const id of [PDF_OVERLAY_ID, PDF_SVG_ID, STYLE_ID]) {
+      const node = doc.getElementById(id);
+      if (node && node.parentNode) node.parentNode.removeChild(node);
+    }
   }
 
   function removeTheme(doc) {
@@ -911,6 +976,8 @@
     STYLE_ID,
     DYNAMIC_STYLE_ID,
     PDF_OVERLAY_ID,
+    PDF_SVG_ID,
+    PDF_FILTER_ID,
     PDF_ROOT_ATTR,
     PDF_TOOLBAR_HEIGHT_PX,
     ROOT_ATTR,
@@ -918,6 +985,7 @@
     MONO_LOGO_ATTR,
     buildRootFilter,
     buildThemeCss,
+    buildPdfSvgFilterMarkup,
     buildPdfFilter,
     buildPdfCss,
     applyTheme,
