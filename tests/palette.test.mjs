@@ -1,0 +1,74 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const color = require('../src/core/color.js');
+const palette = require('../src/core/palette.js');
+
+describe('dynamic HSL palette transformations', () => {
+  it('maps white and tinted off-whites to neutral obsidian surfaces without plum/green casts', () => {
+    const pureWhite = palette.transformBackground(color.parseColor('#ffffff'));
+    assert.ok(pureWhite);
+    const whiteLum = color.luminance(color.parseColor(pureWhite));
+    assert.ok(whiteLum < 0.02, `Expected obsidian for #ffffff, got ${pureWhite}`);
+
+    const greenTint = palette.transformBackground(color.parseColor('#f0f5f1'));
+    assert.ok(greenTint);
+    const gParsed = color.parseColor(greenTint);
+    const gHsl = palette.rgbToHsl(gParsed);
+    assert.ok(gHsl.s < 0.14, `Expected neutral desaturation for #f0f5f1, got ${greenTint} (s=${gHsl.s})`);
+  });
+
+  it('preserves dark headers/navbars and saturated small buttons/badges untouched', () => {
+    assert.equal(palette.transformBackground(color.parseColor('#155724')), null); // dark green header
+    assert.equal(palette.transformBackground(color.parseColor('#003366')), null); // dark navy header
+    assert.equal(palette.transformBackground(color.parseColor('#dc2626'), { isSmallInteractive: true }), null); // red notif badge
+    assert.equal(palette.transformBackground(color.parseColor('#198754'), { isSmallInteractive: true }), null); // green CTA
+    assert.equal(palette.transformBackground(color.parseColor('#ffd43b'), { isSmallInteractive: true }), null); // yellow badge
+  });
+
+  it('darkens pastel pink/green large surfaces cleanly into muted dark tones', () => {
+    const pastelPink = palette.transformBackground(color.parseColor('#f8c8dc'));
+    assert.ok(pastelPink);
+    assert.ok(color.luminance(color.parseColor(pastelPink)) < 0.12);
+  });
+
+  it('lifts dark text and dark blue links to WCAG AA contrast while preserving white text and yellow-badge text', () => {
+    const obsidian = color.parseColor('#131519');
+    const bodyText = palette.transformText(color.parseColor('#212529'), obsidian);
+    assert.ok(bodyText);
+    assert.ok(palette.contrastRatio(color.parseColor(bodyText), obsidian) >= 4.5);
+
+    const blueLink = palette.transformText(color.parseColor('#0a58ca'), obsidian);
+    assert.ok(blueLink);
+    const linkHsl = palette.rgbToHsl(color.parseColor(blueLink));
+    assert.ok(linkHsl.h > 195 && linkHsl.h < 235, `Expected blue hue preserved, got h=${linkHsl.h}`);
+    assert.ok(palette.contrastRatio(color.parseColor(blueLink), obsidian) >= 4.5);
+
+    // Already white text on dark header stays untouched.
+    assert.equal(palette.transformText(color.parseColor('#ffffff'), color.parseColor('#155724')), null);
+    // Dark text on preserved yellow badge stays dark!
+    assert.equal(palette.transformText(color.parseColor('#111111'), color.parseColor('#ffd43b')), null);
+  });
+
+  it('transforms light and pure-black borders while keeping colored borders vibrant', () => {
+    const lightGray = palette.transformBorder(color.parseColor('#dee2e6'));
+    assert.ok(lightGray);
+    assert.ok(color.luminance(color.parseColor(lightGray)) < 0.12);
+
+    const blackBorder = palette.transformBorder(color.parseColor('#000000'));
+    assert.ok(blackBorder);
+    assert.ok(color.luminance(color.parseColor(blackBorder)) > 0.04);
+
+    assert.equal(palette.transformBorder(color.parseColor('#0969da')), null);
+  });
+
+  it('rewrites light CSS gradients and leaves dark gradients untouched', () => {
+    const lightGrad = palette.transformGradient('linear-gradient(180deg, #ffffff 0%, #eef2f6 100%)');
+    assert.ok(lightGrad);
+    assert.ok(!lightGrad.includes('#ffffff'));
+
+    assert.equal(palette.transformGradient('linear-gradient(180deg, #0b0d17 0%, #141726 100%)'), null);
+  });
+});
