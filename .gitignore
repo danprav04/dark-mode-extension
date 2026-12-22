@@ -1,0 +1,20 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs & temp
+*.log
+*.tmp
+node_modules/
+coverage/
+test-artifacts/
+
+# Packaged extension artifacts
+*.zip
+*.crx
+*.pem
