@@ -1,6 +1,7 @@
 /**
  * AutoDark content script controller.
- * Probes each website first; leaves natively dark and excluded sites completely untouched.
+ * Probes each website first (with bounded local verdict cache to eliminate repeat flashes),
+ * reacts to SPA navigation, late CSS, Shadow DOM, bfcache, print events, and storage sync.
  */
 (function initAutoDarkContent() {
   'use strict';
@@ -13,19 +14,17 @@
   const themeApi = globalThis.AutoDarkTheme;
   if (!settingsApi || !probeApi || !themeApi) return;
 
-  const UNSUPPORTED_MIME_RE = /^(?:image|video|audio)\/|^application\/pdf/i;
-  const THEME_MUTATION_ATTRS = [
-    'class',
-    'style',
+  const UNSUPPORTED_MIME_RE =
+    /^(?:image|video|audio)\/|^application\/(?:pdf|xml|rss\+xml|atom\+xml)|^text\/xml/i;
+  const PROBE_CACHE_KEY = 'autodark:probeCache';
+  const PROBE_CACHE_MAX = 200;
+  const PROBE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const THEME_ATTRS = probeApi.THEME_ATTR_NAMES || [
     'data-theme',
     'data-color-mode',
     'data-bs-theme',
-    'data-mode',
-    'data-ui-theme',
-    'data-appearance',
-    'data-scheme',
-    'theme',
   ];
+  const WATCHED_ROOT_ATTRS = ['class', 'style', ...THEME_ATTRS];
 
   const state = {
     settings: settingsApi.sanitizeSettings(settingsApi.DEFAULT_SETTINGS),
@@ -36,19 +35,29 @@
     probe: null,
   };
 
+  let settingsVersion = 0;
   let themeObserver = null;
+  let observedBody = false;
+  let headObserver = null;
   let bgObserver = null;
   let reprobeTimer = null;
-  let bgScanTimer = null;
   let settledTimer = null;
+  let bgThrottleTimer = null;
+  let pendingBgElements = new Set();
+  let pendingImgElements = new Set();
+  let pendingShadowHosts = new Set();
   let domReadyHooked = false;
   let loadHooked = false;
+  let cachedVerdict = null;
+  let lastRootStyleSnap = '';
+  let printing = false;
 
   function isUnsupportedDocument() {
     if (document.contentType && UNSUPPORTED_MIME_RE.test(document.contentType)) {
       return true;
     }
-    if (!document.documentElement) return false;
+    const rootTag = document.documentElement && document.documentElement.tagName;
+    if (rootTag && rootTag.toUpperCase() === 'SVG') return true;
     return false;
   }
 
@@ -56,7 +65,6 @@
     try {
       if (!chrome?.runtime?.id) return;
       chrome.runtime.sendMessage(payload, () => {
-        // Silence closed-channel errors when no listener is active.
         void chrome.runtime.lastError;
       });
     } catch {
@@ -88,38 +96,140 @@
     });
   }
 
+  function persistProbeCache(host, verdict) {
+    if (!host || !verdict || verdict.confidence === 'low') return;
+    try {
+      chrome.storage.local.get({ [PROBE_CACHE_KEY]: {} }, (raw) => {
+        if (chrome.runtime.lastError) return;
+        const map = raw && typeof raw[PROBE_CACHE_KEY] === 'object' ? { ...raw[PROBE_CACHE_KEY] } : {};
+        const now = Date.now();
+        map[host] = {
+          isDark: Boolean(verdict.isDark),
+          rootIsTransparent: Boolean(verdict.rootIsTransparent),
+          ts: now,
+        };
+        const entries = Object.entries(map)
+          .filter(([, v]) => v && typeof v.ts === 'number' && now - v.ts < PROBE_CACHE_TTL_MS)
+          .sort((a, b) => b[1].ts - a[1].ts)
+          .slice(0, PROBE_CACHE_MAX);
+        const trimmed = Object.fromEntries(entries);
+        chrome.storage.local.set({ [PROBE_CACHE_KEY]: trimmed }, () => void chrome.runtime.lastError);
+      });
+    } catch {
+      // Cache is purely opportunistic.
+    }
+  }
+
+  function clearSettledTimer() {
+    if (settledTimer) {
+      clearTimeout(settledTimer);
+      settledTimer = null;
+    }
+  }
+
   function stopBgObserver() {
     if (bgObserver) {
       bgObserver.disconnect();
       bgObserver = null;
     }
-    if (bgScanTimer) {
-      clearTimeout(bgScanTimer);
-      bgScanTimer = null;
+    if (bgThrottleTimer) {
+      clearTimeout(bgThrottleTimer);
+      bgThrottleTimer = null;
     }
+    pendingBgElements.clear();
+    pendingImgElements.clear();
+    pendingShadowHosts.clear();
   }
 
-  function scheduleBgScan(delay = 220) {
-    if (!state.applied) return;
-    if (bgScanTimer) clearTimeout(bgScanTimer);
-    bgScanTimer = setTimeout(() => {
-      bgScanTimer = null;
-      if (state.applied && document.body) {
-        themeApi.markRasterBackgrounds(window, document);
+  function flushAssetEnhancements() {
+    bgThrottleTimer = null;
+    if (!state.applied || !document.body) return;
+
+    const bgList = pendingBgElements.size > 0 ? Array.from(pendingBgElements) : null;
+    const imgList = pendingImgElements.size > 0 ? Array.from(pendingImgElements) : null;
+    const shadowList = pendingShadowHosts.size > 0 ? Array.from(pendingShadowHosts) : null;
+    pendingBgElements.clear();
+    pendingImgElements.clear();
+    pendingShadowHosts.clear();
+
+    themeApi.markRasterBackgrounds(window, document, bgList);
+    themeApi.markMonochromeLogos(window, document, imgList);
+    themeApi.patchShadowDomMedia(document, shadowList);
+  }
+
+  function scheduleAssetFlush(delay = 220) {
+    if (!state.applied || bgThrottleTimer) return;
+    bgThrottleTimer = setTimeout(flushAssetEnhancements, delay);
+  }
+
+  function collectSubtreeCandidates(node) {
+    if (!node || node.nodeType !== 1) return;
+    pendingBgElements.add(node);
+    if (node.tagName === 'IMG') {
+      pendingImgElements.add(node);
+      if (!node.complete) {
+        node.addEventListener('load', () => {
+          pendingImgElements.add(node);
+          scheduleAssetFlush(120);
+        }, { once: true });
       }
-    }, delay);
+    }
+    if (node.shadowRoot) pendingShadowHosts.add(node);
+
+    if (typeof node.querySelectorAll !== 'function') return;
+    const imgs = node.querySelectorAll('img');
+    for (let i = 0; i < Math.min(imgs.length, 30); i++) {
+      pendingImgElements.add(imgs[i]);
+    }
+    const boxes = node.querySelectorAll('[style*="background"], section, article, div, figure, a');
+    for (let i = 0; i < Math.min(boxes.length, 60); i++) {
+      pendingBgElements.add(boxes[i]);
+      if (boxes[i].shadowRoot) pendingShadowHosts.add(boxes[i]);
+    }
   }
 
   function startBgObserver() {
     if (bgObserver || !document.body || typeof MutationObserver === 'undefined') return;
-    bgObserver = new MutationObserver(() => scheduleBgScan(280));
+    bgObserver = new MutationObserver((mutations) => {
+      if (!state.applied) return;
+      for (const m of mutations) {
+        if (m.type === 'childList') {
+          for (const added of m.addedNodes) {
+            collectSubtreeCandidates(added);
+          }
+        } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
+          pendingBgElements.add(m.target);
+        }
+      }
+      scheduleAssetFlush(240);
+    });
     bgObserver.observe(document.body, {
       childList: true,
       subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class'],
     });
   }
 
+  function hookLateLogos() {
+    if (!document.body || typeof document.querySelectorAll !== 'function') return;
+    const imgs = document.body.querySelectorAll('img');
+    const limit = Math.min(imgs.length, 40);
+    for (let i = 0; i < limit; i++) {
+      const img = imgs[i];
+      if (!img.complete) {
+        img.addEventListener('load', () => {
+          if (state.applied) {
+            pendingImgElements.add(img);
+            scheduleAssetFlush(120);
+          }
+        }, { once: true });
+      }
+    }
+  }
+
   function disableTheme(status) {
+    clearSettledTimer();
     stopBgObserver();
     if (state.applied) {
       themeApi.removeTheme(document);
@@ -136,19 +246,41 @@
     state.status = status;
     if (document.body) {
       themeApi.markRasterBackgrounds(window, document);
+      themeApi.markMonochromeLogos(window, document);
+      themeApi.patchShadowDomMedia(document);
+      hookLateLogos();
       startBgObserver();
     }
     notifyBackground();
+  }
+
+  function captureRootStyleSnapshot() {
+    const html = document.documentElement;
+    if (!html || !window.getComputedStyle) return '';
+    const prevRoot = html.getAttribute(probeApi.PROBE_ROOT_ATTR);
+    const hadFill = html.hasAttribute(probeApi.PROBE_FILL_ATTR);
+    if (prevRoot !== null) html.removeAttribute(probeApi.PROBE_ROOT_ATTR);
+    if (hadFill) html.removeAttribute(probeApi.PROBE_FILL_ATTR);
+    try {
+      const h = window.getComputedStyle(html);
+      const b = document.body ? window.getComputedStyle(document.body) : null;
+      return `${h.backgroundColor}|${h.colorScheme}|${b ? b.backgroundColor : ''}|${b ? b.color : ''}`;
+    } finally {
+      if (prevRoot !== null) html.setAttribute(probeApi.PROBE_ROOT_ATTR, prevRoot);
+      if (hadFill) html.setAttribute(probeApi.PROBE_FILL_ATTR, '1');
+    }
   }
 
   function runProbe() {
     if (!document.documentElement || !document.body) return null;
     const verdict = probeApi.probeDocument(window, document);
     state.probe = verdict;
+    lastRootStyleSnap = captureRootStyleSnapshot();
     return verdict;
   }
 
-  function evaluate({ forceReprobe = false } = {}) {
+  function evaluate({ fromCache = false } = {}) {
+    if (printing) return;
     if (isUnsupportedDocument()) {
       state.probe = null;
       disableTheme('unsupported');
@@ -169,23 +301,28 @@
     }
 
     if (state.siteMode === 'dark') {
-      // Force dark immediately without waiting for DOM ready to prevent flash.
       const fillRootBg = document.body
-        ? Boolean((forceReprobe ? runProbe() : state.probe || runProbe())?.rootIsTransparent)
+        ? Boolean((runProbe() || state.probe)?.rootIsTransparent)
         : true;
       enableTheme('forced-dark', { fillRootBg });
       return;
     }
 
-    // Auto mode: always probe the actual website before darkening.
+    // Opportunistic zero-flash apply from local cache ONLY while body isn't ready yet.
     if (!document.body) {
-      state.status = 'pending';
+      if (fromCache && cachedVerdict && cachedVerdict.isDark === false) {
+        enableTheme('darkened', { fillRootBg: cachedVerdict.rootIsTransparent });
+      } else {
+        state.status = 'pending';
+      }
       ensureDomReadyHooks();
       return;
     }
 
     const verdict = runProbe();
     if (!verdict) return;
+
+    persistProbeCache(state.host, verdict);
 
     if (verdict.isDark) {
       disableTheme('native-dark');
@@ -198,10 +335,10 @@
     if (reprobeTimer) clearTimeout(reprobeTimer);
     reprobeTimer = setTimeout(() => {
       reprobeTimer = null;
+      if (printing) return;
       if (state.settings.enabled && state.siteMode === 'auto') {
-        evaluate({ forceReprobe: true });
+        evaluate();
       } else if (state.siteMode === 'dark' && document.body && state.applied) {
-        // Keep root transparent fill and probe summary accurate for Force Dark sites too.
         const verdict = runProbe();
         if (verdict) {
           themeApi.applyTheme(document, state.settings, { fillRootBg: verdict.rootIsTransparent });
@@ -210,40 +347,125 @@
     }, delay);
   }
 
-  function startThemeObserver() {
-    if (themeObserver || typeof MutationObserver === 'undefined') return;
-    const html = document.documentElement;
-    if (!html) return;
+  function attachBodyToThemeObserver() {
+    if (!themeObserver || observedBody || !document.body) return;
+    themeObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: WATCHED_ROOT_ATTRS,
+    });
+    observedBody = true;
+  }
 
-    themeObserver = new MutationObserver((mutations) => {
-      const relevant = mutations.some(
-        (m) => m.type === 'attributes' && THEME_MUTATION_ATTRS.includes(m.attributeName),
-      );
-      if (relevant) {
+  function startThemeObserver() {
+    if (typeof MutationObserver === 'undefined') return;
+    if (!themeObserver && document.documentElement) {
+      themeObserver = new MutationObserver((mutations) => {
+        if (!state.settings.enabled || state.siteMode !== 'auto') return;
+        let hasThemeAttr = false;
+        let hasStyleOnly = false;
+        for (const m of mutations) {
+          if (m.type !== 'attributes') continue;
+          if (m.attributeName === 'style') {
+            hasStyleOnly = true;
+          } else if (WATCHED_ROOT_ATTRS.includes(m.attributeName)) {
+            hasThemeAttr = true;
+          }
+        }
+        if (hasThemeAttr) {
+          scheduleReprobe(160);
+        } else if (hasStyleOnly) {
+          // Ignore scroll-linked CSS variable updates that don't affect root colors.
+          const snap = captureRootStyleSnapshot();
+          if (snap !== lastRootStyleSnap) {
+            lastRootStyleSnap = snap;
+            scheduleReprobe(180);
+          }
+        }
+      });
+
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: WATCHED_ROOT_ATTRS,
+      });
+    }
+    attachBodyToThemeObserver();
+  }
+
+  function startHeadObserver() {
+    if (headObserver || !document.head || typeof MutationObserver === 'undefined') return;
+    headObserver = new MutationObserver((mutations) => {
+      let cssAdded = false;
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (!node || node.nodeType !== 1) continue;
+          const tag = node.tagName.toUpperCase();
+          if (tag === 'STYLE' && !node.hasAttribute('data-autodark-injected')) {
+            cssAdded = true;
+          } else if (tag === 'LINK' && /stylesheet/i.test(node.getAttribute('rel') || '')) {
+            cssAdded = true;
+            node.addEventListener('load', () => scheduleReprobe(120), { once: true });
+          } else if (tag === 'META' && (node.getAttribute('name') || '').toLowerCase() === 'theme-color') {
+            if (state.applied && !node.hasAttribute('data-autodark-meta')) {
+              themeApi.syncThemeColorMeta(document, true);
+            }
+          }
+        }
+      }
+      if (cssAdded && state.siteMode === 'auto' && state.settings.enabled) {
         scheduleReprobe(160);
       }
     });
+    headObserver.observe(document.head, { childList: true });
+  }
 
-    themeObserver.observe(html, {
-      attributes: true,
-      attributeFilter: THEME_MUTATION_ATTRS,
-    });
-    if (document.body) {
-      themeObserver.observe(document.body, {
-        attributes: true,
-        attributeFilter: THEME_MUTATION_ATTRS,
-      });
+  function watchNavigationAndPrint() {
+    const onRouteChange = () => {
+      if (state.settings.enabled && state.siteMode === 'auto') {
+        scheduleReprobe(240);
+      }
+    };
+
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
+    if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+      window.navigation.addEventListener('navigatesuccess', onRouteChange);
     }
+
+    // bfcache restore: refresh settings and tab icon/badge immediately.
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted) return;
+      const versionAtStart = settingsVersion;
+      chrome.storage.sync.get(settingsApi.DEFAULT_SETTINGS, (raw) => {
+        if (chrome.runtime.lastError || settingsVersion !== versionAtStart) return;
+        state.settings = settingsApi.sanitizeSettings(raw);
+        evaluate();
+      });
+    });
+
+    // Print safety: restore original theme-color/styles cleanly while printing or saving as PDF.
+    window.addEventListener('beforeprint', () => {
+      printing = true;
+      if (state.applied) {
+        themeApi.syncThemeColorMeta(document, false);
+      }
+    });
+    window.addEventListener('afterprint', () => {
+      printing = false;
+      if (state.applied) {
+        themeApi.syncThemeColorMeta(document, true);
+      }
+    });
   }
 
   function ensureDomReadyHooks() {
     if (!domReadyHooked) {
       domReadyHooked = true;
       const onReady = () => {
-        // Wait one animation frame after DOMContentLoaded so stylesheets apply before probing.
+        themeApi.ensureStyleInHead(document);
+        startHeadObserver();
         requestAnimationFrame(() => {
           startThemeObserver();
-          evaluate({ forceReprobe: true });
+          evaluate();
         });
       };
       if (document.readyState === 'loading') {
@@ -256,12 +478,16 @@
     if (!loadHooked) {
       loadHooked = true;
       const onLoad = () => {
+        themeApi.ensureStyleInHead(document);
+        startHeadObserver();
+        attachBodyToThemeObserver();
         scheduleReprobe(80);
-        // Second settled pass catches late-hydrating SPAs (React/Next/Vue) and async CSS.
-        if (settledTimer) clearTimeout(settledTimer);
+        clearSettledTimer();
         settledTimer = setTimeout(() => {
           settledTimer = null;
-          scheduleReprobe(0);
+          if (state.settings.enabled && state.siteMode === 'auto') {
+            scheduleReprobe(0);
+          }
         }, 650);
       };
       if (document.readyState === 'complete') {
@@ -275,15 +501,15 @@
   function watchColorSchemeMedia() {
     if (!window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = () => scheduleReprobe(120);
     if (typeof mq.addEventListener === 'function') {
-      mq.addEventListener('change', handler);
+      mq.addEventListener('change', () => scheduleReprobe(120));
     }
   }
 
   function initStorageListeners() {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'sync') return;
+      settingsVersion++;
       const prev = state.settings;
       const nextRaw = { ...prev };
       for (const [key, change] of Object.entries(changes)) {
@@ -303,7 +529,7 @@
         return;
       }
 
-      evaluate({ forceReprobe: true });
+      evaluate();
     });
   }
 
@@ -320,7 +546,7 @@
       }
 
       if (message.type === 'autodark:reprobe') {
-        evaluate({ forceReprobe: true });
+        evaluate();
         sendResponse(buildPublicState());
         return false;
       }
@@ -344,6 +570,9 @@
   }
 
   function bootstrap() {
+    // Always register message listener first so popup can display "Unsupported" accurately.
+    initMessageListener();
+
     if (isUnsupportedDocument()) {
       state.status = 'unsupported';
       notifyBackground();
@@ -351,17 +580,37 @@
     }
 
     initStorageListeners();
-    initMessageListener();
     watchColorSchemeMedia();
+    watchNavigationAndPrint();
 
-    chrome.storage.sync.get(settingsApi.DEFAULT_SETTINGS, (raw) => {
-      if (chrome.runtime.lastError) {
-        state.settings = settingsApi.sanitizeSettings(settingsApi.DEFAULT_SETTINGS);
-      } else {
-        state.settings = settingsApi.sanitizeSettings(raw);
+    const startVersion = settingsVersion;
+    const host = settingsApi.extractSiteHost(location.href);
+
+    const syncRead = new Promise((resolve) => {
+      chrome.storage.sync.get(settingsApi.DEFAULT_SETTINGS, (raw) => {
+        if (chrome.runtime.lastError) return resolve(null);
+        resolve(raw);
+      });
+    });
+
+    const cacheRead = host
+      ? new Promise((resolve) => {
+          chrome.storage.local.get({ [PROBE_CACHE_KEY]: {} }, (raw) => {
+            if (chrome.runtime.lastError) return resolve(null);
+            const entry = raw && raw[PROBE_CACHE_KEY] && raw[PROBE_CACHE_KEY][host];
+            if (!entry || typeof entry.ts !== 'number') return resolve(null);
+            if (Date.now() - entry.ts > PROBE_CACHE_TTL_MS) return resolve(null);
+            resolve(entry);
+          });
+        })
+      : Promise.resolve(null);
+
+    Promise.all([syncRead, cacheRead]).then(([rawSettings, cached]) => {
+      if (settingsVersion === startVersion) {
+        state.settings = settingsApi.sanitizeSettings(rawSettings || settingsApi.DEFAULT_SETTINGS);
       }
-
-      evaluate();
+      cachedVerdict = cached;
+      evaluate({ fromCache: true });
       ensureDomReadyHooks();
     });
   }

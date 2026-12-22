@@ -1,6 +1,7 @@
 /**
  * AutoDark MV3 service worker.
- * Syncs toolbar icon/badge state per tab and handles global keyboard shortcuts.
+ * Syncs toolbar icon/badge state per tab + globally, handles serialized keyboard shortcuts,
+ * and checks chrome.runtime.lastError safely on all storage operations.
  */
 'use strict';
 
@@ -20,6 +21,27 @@ const OFF_ICONS = {
   48: '/icons/icon-off-48.png',
 };
 
+let commandQueue = Promise.resolve();
+
+function applyActionVisuals(target, { icons, title, badgeText, badgeColor }) {
+  const iconArgs = target ? { tabId: target, path: icons } : { path: icons };
+  const titleArgs = target ? { tabId: target, title } : { title };
+  const badgeArgs = target ? { tabId: target, text: badgeText } : { text: badgeText };
+
+  chrome.action.setIcon(iconArgs, () => void chrome.runtime.lastError);
+  chrome.action.setTitle(titleArgs, () => void chrome.runtime.lastError);
+  chrome.action.setBadgeText(badgeArgs, () => void chrome.runtime.lastError);
+
+  if (badgeText) {
+    const bgArgs = target ? { tabId: target, color: badgeColor } : { color: badgeColor };
+    chrome.action.setBadgeBackgroundColor(bgArgs, () => void chrome.runtime.lastError);
+    if (typeof chrome.action.setBadgeTextColor === 'function') {
+      const fgArgs = target ? { tabId: target, color: '#f4f4f5' } : { color: '#f4f4f5' };
+      chrome.action.setBadgeTextColor(fgArgs, () => void chrome.runtime.lastError);
+    }
+  }
+}
+
 function updateTabIndicator(tabId, tabState) {
   if (typeof tabId !== 'number' || tabId < 0 || !tabState) return;
   const { host, status } = tabState;
@@ -29,7 +51,7 @@ function updateTabIndicator(tabId, tabState) {
   const icons = isOff ? OFF_ICONS : ACTIVE_ICONS;
 
   let badgeText = '';
-  let badgeColor = '#52525b';
+  let badgeColor = '#3f3f46';
   let title = 'AutoDark';
 
   switch (status) {
@@ -44,12 +66,10 @@ function updateTabIndicator(tabId, tabState) {
       break;
     case 'excluded':
       badgeText = 'OFF';
-      badgeColor = '#3f3f46';
       title = `AutoDark — Exception (${label})`;
       break;
     case 'paused':
       badgeText = 'OFF';
-      badgeColor = '#3f3f46';
       title = 'AutoDark — Paused globally';
       break;
     case 'unsupported':
@@ -60,46 +80,71 @@ function updateTabIndicator(tabId, tabState) {
       break;
   }
 
-  chrome.action.setIcon({ tabId, path: icons }, () => void chrome.runtime.lastError);
-  chrome.action.setTitle({ tabId, title }, () => void chrome.runtime.lastError);
-  chrome.action.setBadgeText({ tabId, text: badgeText }, () => void chrome.runtime.lastError);
-  if (badgeText) {
-    chrome.action.setBadgeBackgroundColor(
-      { tabId, color: badgeColor },
-      () => void chrome.runtime.lastError,
-    );
-    if (typeof chrome.action.setBadgeTextColor === 'function') {
-      chrome.action.setBadgeTextColor(
-        { tabId, color: '#f4f4f5' },
-        () => void chrome.runtime.lastError,
-      );
-    }
+  applyActionVisuals(tabId, { icons, title, badgeText, badgeColor });
+}
+
+function syncGlobalActionVisuals(enabled) {
+  applyActionVisuals(null, {
+    icons: enabled ? ACTIVE_ICONS : OFF_ICONS,
+    title: enabled ? 'AutoDark' : 'AutoDark — Paused globally',
+    badgeText: enabled ? '' : 'OFF',
+    badgeColor: '#3f3f46',
+  });
+}
+
+function isRestrictedUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    return settingsApi.extractSiteHost(url) === null;
   }
+  return !url.startsWith('file://');
 }
 
 function getSettings() {
   return new Promise((resolve) => {
     chrome.storage.sync.get(settingsApi.DEFAULT_SETTINGS, (raw) => {
-      resolve(settingsApi.sanitizeSettings(raw));
+      if (chrome.runtime.lastError) return resolve({ ok: false, settings: settingsApi.sanitizeSettings(settingsApi.DEFAULT_SETTINGS) });
+      resolve({ ok: true, settings: settingsApi.sanitizeSettings(raw) });
     });
   });
 }
 
 function saveSettings(next) {
+  const clean = settingsApi.sanitizeSettings(next);
   return new Promise((resolve) => {
-    chrome.storage.sync.set(settingsApi.sanitizeSettings(next), () => resolve());
+    chrome.storage.sync.set(clean, () => {
+      resolve({ ok: !chrome.runtime.lastError, settings: clean });
+    });
   });
+}
+
+function enqueueCommand(fn) {
+  commandQueue = commandQueue.then(fn, fn);
+  return commandQueue;
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
   const existing = await new Promise((resolve) => {
-    chrome.storage.sync.get(null, (raw) => resolve(raw || {}));
+    chrome.storage.sync.get(null, (raw) => {
+      if (chrome.runtime.lastError) return resolve(null);
+      resolve(raw || {});
+    });
   });
+  // Never overwrite user data if sync storage temporarily failed to read.
+  if (!existing) return;
+
   const merged = settingsApi.sanitizeSettings({
     ...settingsApi.DEFAULT_SETTINGS,
     ...existing,
   });
   await saveSettings(merged);
+  syncGlobalActionVisuals(merged.enabled);
+});
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'sync' && changes.enabled) {
+    syncGlobalActionVisuals(Boolean(changes.enabled.newValue));
+  }
 });
 
 chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
@@ -110,28 +155,48 @@ chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
   return false;
 });
 
-chrome.commands.onCommand.addListener(async (command) => {
-  if (command === 'toggle-global') {
-    const current = await getSettings();
-    await saveSettings({ ...current, enabled: !current.enabled });
-    return;
+// Keep restricted tabs visually consistent when URL is accessible (e.g., via activeTab).
+function refreshRestrictedTabIndicator(tab) {
+  if (!tab || typeof tab.id !== 'number' || !tab.url) return;
+  if (isRestrictedUrl(tab.url)) {
+    updateTabIndicator(tab.id, { host: null, status: 'unsupported' });
   }
+}
 
-  if (command === 'toggle-site-exception') {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab) return;
-    let host = tab.url ? settingsApi.extractSiteHost(tab.url) : null;
-    if (!host && typeof tab.id === 'number') {
-      host = await new Promise((resolve) => {
-        chrome.tabs.sendMessage(tab.id, { type: 'autodark:getState' }, (resp) => {
-          if (chrome.runtime.lastError || !resp) return resolve(null);
-          resolve(resp.host || null);
-        });
-      });
+if (chrome.tabs && chrome.tabs.onUpdated) {
+  chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+    if (changeInfo.url || changeInfo.status === 'complete') {
+      refreshRestrictedTabIndicator(tab);
     }
-    if (!host) return;
-    const current = await getSettings();
-    const next = settingsApi.toggleSiteException(current, host);
-    await saveSettings(next);
-  }
+  });
+}
+
+chrome.commands.onCommand.addListener((command) => {
+  enqueueCommand(async () => {
+    if (command === 'toggle-global') {
+      const res = await getSettings();
+      if (!res.ok) return;
+      await saveSettings({ ...res.settings, enabled: !res.settings.enabled });
+      return;
+    }
+
+    if (command === 'toggle-site-exception') {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab) return;
+      let host = tab.url ? settingsApi.extractSiteHost(tab.url) : null;
+      if (!host && typeof tab.id === 'number') {
+        host = await new Promise((resolve) => {
+          chrome.tabs.sendMessage(tab.id, { type: 'autodark:getState' }, (resp) => {
+            if (chrome.runtime.lastError || !resp) return resolve(null);
+            resolve(resp.host || null);
+          });
+        });
+      }
+      if (!host) return;
+      const res = await getSettings();
+      if (!res.ok) return;
+      const next = settingsApi.toggleSiteException(res.settings, host);
+      await saveSettings(next);
+    }
+  });
 });
