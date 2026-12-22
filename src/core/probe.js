@@ -52,19 +52,28 @@
     'sl-theme-light',
   ]);
 
-  const THEME_ATTR_NAMES = [
+  const THEME_ATTR_NAMES = Object.freeze([
     'data-theme',
     'data-color-mode',
+    'data-color-scheme',
     'data-bs-theme',
+    'data-mantine-color-scheme',
+    'data-mui-color-scheme',
+    'data-joy-color-scheme',
     'data-mode',
+    'data-theme-mode',
     'data-ui-theme',
     'data-appearance',
     'data-scheme',
+    'data-effective-theme',
+    'data-chakra-theme',
     'theme',
-  ];
+  ]);
 
-  const DARK_BG_THRESHOLD = 0.28;
-  const STRONG_LIGHT_BG_THRESHOLD = 0.55;
+  // Perceptual contrast midpoint (~#767676); avoids mistaking medium-light grays for dark themes.
+  const DARK_BG_THRESHOLD = 0.18;
+  const STRONG_LIGHT_BG_THRESHOLD = 0.5;
+  const PROBE_ROOT_ATTR = 'data-autodark';
   const PROBE_FILL_ATTR = 'data-autodark-fill';
 
   function round(n, decimals = 3) {
@@ -74,7 +83,7 @@
 
   /**
    * Pure decision engine turning collected DOM signals into a verdict.
-   * Exported separately so dozens of real-world site profiles can be unit tested directly.
+   * Exported separately so real-world site profiles can be unit tested directly.
    */
   function evaluateSignals(signals) {
     const {
@@ -84,6 +93,7 @@
       viewportSamples = 0,
       textMedianLum = null,
       textSamples = 0,
+      mainArticleLight = false,
       colorScheme = 'normal',
       prefersDark = false,
       themeAttr = 'none',
@@ -106,7 +116,21 @@
     const bgLabel = `bg ${bgHex}`;
     const textLabel = textHex ? `, text ${textHex}` : '';
 
-    // Fast path 1: unmistakable dark viewport surface (not contradicted by dark text on dark bg).
+    // If a tall dark hero covers the first viewport above a long light article, treat the page as light.
+    if (mainArticleLight && primaryBgLum < DARK_BG_THRESHOLD && themeAttr !== 'dark' && !explicitDarkOnly) {
+      return {
+        isDark: false,
+        confidence: 'medium',
+        score: -0.35,
+        reason: `Light article below dark hero (${bgLabel}${textLabel})`,
+        bgHex,
+        textHex,
+        darkRatio: round(viewportDarkRatio),
+        samples: viewportSamples,
+      };
+    }
+
+    // Fast path 1: unmistakable dark viewport surface.
     if (
       hasViewport &&
       viewportDarkRatio >= 0.6 &&
@@ -144,13 +168,13 @@
       };
     }
 
-    // Weighted scoring for mid-tone themes (slate/charcoal/dim), sparse pages, or mixed layouts.
+    // Weighted scoring for dim/charcoal themes, sparse pages, or mixed layouts.
     let score = 0;
 
-    if (primaryBgLum < 0.15) score += 0.6;
-    else if (primaryBgLum < 0.28) score += 0.4;
-    else if (primaryBgLum < 0.42) score += 0.15;
-    else if (primaryBgLum <= 0.6) score -= 0.15;
+    if (primaryBgLum < 0.1) score += 0.6;
+    else if (primaryBgLum < 0.18) score += 0.42;
+    else if (primaryBgLum < 0.32) score += 0.12;
+    else if (primaryBgLum <= 0.55) score -= 0.18;
     else score -= 0.55;
 
     if (hasViewport) {
@@ -166,7 +190,7 @@
     }
 
     if (explicitDarkOnly) score += 0.25;
-    else if (lightDarkScheme && prefersDark && rootBgLum < 0.35) score += 0.1;
+    else if (lightDarkScheme && prefersDark && rootBgLum < 0.28) score += 0.1;
     else if (explicitLightOnly) score -= 0.1;
 
     if (themeAttr === 'dark') score += 0.15;
@@ -178,7 +202,7 @@
 
     let reason;
     if (isDark) {
-      reason = explicitDarkOnly && primaryBgLum >= 0.28
+      reason = explicitDarkOnly && primaryBgLum >= DARK_BG_THRESHOLD
         ? `Dark color-scheme (${bgLabel}${textLabel})`
         : `Dark theme (${bgLabel}${textLabel})`;
     } else {
@@ -227,10 +251,15 @@
   function readColorScheme(win, doc) {
     const html = doc.documentElement;
     const body = doc.body;
-    const htmlScheme = html ? win.getComputedStyle(html).colorScheme : '';
-    if (htmlScheme && htmlScheme !== 'normal') return htmlScheme;
+    const htmlScheme = html ? (win.getComputedStyle(html).colorScheme || '').trim().toLowerCase() : '';
+    const bodyScheme = body ? (win.getComputedStyle(body).colorScheme || '').trim().toLowerCase() : '';
 
-    const bodyScheme = body ? win.getComputedStyle(body).colorScheme : '';
+    // Respect strict body-level single-scheme overrides when html is normal or ambiguous "light dark".
+    const bodyIsStrict = bodyScheme === 'dark' || bodyScheme === 'light';
+    if (bodyIsStrict && (!htmlScheme || htmlScheme === 'normal' || htmlScheme.includes(' '))) {
+      return bodyScheme;
+    }
+    if (htmlScheme && htmlScheme !== 'normal') return htmlScheme;
     if (bodyScheme && bodyScheme !== 'normal') return bodyScheme;
 
     const meta = doc.querySelector && doc.querySelector('meta[name="color-scheme"]');
@@ -239,22 +268,34 @@
     return 'normal';
   }
 
+  /** Composites CSS gradient background-image over background-color when both exist. */
   function resolveLayerColor(style) {
     const bg = colorApi.parseColor(style.backgroundColor);
-    if (bg && bg.a >= 0.05) return bg;
+    const hasBg = Boolean(bg && bg.a >= 0.05);
 
     const bgImg = style.backgroundImage;
-    if (bgImg && bgImg.includes('gradient(') && !bgImg.includes('url(')) {
+    let gradAvg = null;
+    if (bgImg && bgImg.includes('gradient(')) {
       const stops = colorApi.extractGradientColors(bgImg);
       const avg = colorApi.averageColors(stops);
-      if (avg && avg.a >= 0.05) return avg;
+      if (avg && avg.a >= 0.05) gradAvg = avg;
     }
+
+    if (gradAvg && hasBg) return colorApi.composite(gradAvg, bg);
+    if (gradAvg) return gradAvg;
+    if (hasBg) return bg;
     return null;
   }
 
   function isRasterBackgroundOnly(style) {
     const bgImg = style.backgroundImage;
     if (!bgImg || !bgImg.includes('url(')) return false;
+    // If paired with a strong opaque gradient overlay, let resolveLayerColor evaluate it.
+    if (bgImg.includes('gradient(')) {
+      const stops = colorApi.extractGradientColors(bgImg);
+      const avg = colorApi.averageColors(stops);
+      if (avg && avg.a >= 0.5) return false;
+    }
     const bg = colorApi.parseColor(style.backgroundColor);
     return !bg || bg.a < 0.6;
   }
@@ -285,6 +326,29 @@
     return resolved;
   }
 
+  /** Pierces open Shadow DOM roots when collecting stacked elements at (x, y). */
+  function deepElementsFromPoint(doc, x, y, maxDepth = 6) {
+    if (typeof doc.elementsFromPoint !== 'function') return [];
+    const result = [];
+    const seen = new Set();
+
+    function walk(rootNode, depth) {
+      if (depth > maxDepth || typeof rootNode.elementsFromPoint !== 'function') return;
+      const stack = rootNode.elementsFromPoint(x, y);
+      for (const el of stack) {
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        if (el.shadowRoot && typeof el.shadowRoot.elementsFromPoint === 'function') {
+          walk(el.shadowRoot, depth + 1);
+        }
+        result.push(el);
+      }
+    }
+
+    walk(doc, 0);
+    return result;
+  }
+
   function sampleViewportBackgrounds(win, doc, rootBg) {
     const width = win.innerWidth || doc.documentElement.clientWidth || 0;
     const height = win.innerHeight || doc.documentElement.clientHeight || 0;
@@ -301,7 +365,7 @@
       for (const fx of xs) {
         const x = Math.min(width - 1, Math.max(0, Math.round(width * fx)));
         const y = Math.min(height - 1, Math.max(0, Math.round(height * fy)));
-        const stack = doc.elementsFromPoint(x, y);
+        const stack = deepElementsFromPoint(doc, x, y);
         if (!stack || stack.length === 0) continue;
 
         let skippedPhoto = false;
@@ -359,6 +423,34 @@
     };
   }
 
+  /**
+   * Detects the common landing-page layout where a dark hero fills the initial viewport
+   * while a much taller <main>/<article> body below the fold is actually bright white.
+   */
+  function detectLightArticleBelowFold(win, doc) {
+    const body = doc.body;
+    if (!body || typeof doc.querySelectorAll !== 'function') return false;
+    const vh = win.innerHeight || 720;
+    const vw = win.innerWidth || 1024;
+    const sections = doc.querySelectorAll('main, article, [role="main"], section');
+    const maxCheck = Math.min(sections.length, 24);
+    let tallLightHeight = 0;
+
+    for (let i = 0; i < maxCheck; i++) {
+      const el = sections[i];
+      const rect = el.getBoundingClientRect();
+      if (rect.width < vw * 0.45 || rect.height < vh * 0.45) continue;
+      const style = win.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const layer = resolveLayerColor(style);
+      if (layer && layer.a >= 0.85 && colorApi.luminance(layer) > STRONG_LIGHT_BG_THRESHOLD) {
+        tallLightHeight += rect.height;
+        if (tallLightHeight >= vh * 1.1) return true;
+      }
+    }
+    return false;
+  }
+
   function hasDirectText(el) {
     if (!el.childNodes) return false;
     for (let i = 0; i < el.childNodes.length; i++) {
@@ -370,23 +462,10 @@
     return false;
   }
 
-  function sampleTextColors(win, doc) {
-    const body = doc.body;
-    if (!body || typeof doc.querySelectorAll !== 'function') {
-      return { colors: [], lums: [] };
-    }
-
-    const candidates = body.querySelectorAll(
-      'main p, article p, h1, h2, h3, p, a, li, td, label, button, span, div',
-    );
-    const maxInspect = Math.min(candidates.length, 160);
-    const vh = win.innerHeight || 800;
-    const vw = win.innerWidth || 1200;
-    const colors = [];
-    const lums = [];
-
-    for (let i = 0; i < maxInspect && lums.length < 24; i++) {
-      const el = candidates[i];
+  function collectTextSamplesFromList(nodes, win, vh, vw, colors, lums, maxInspect, maxSamples) {
+    const limit = Math.min(nodes.length, maxInspect);
+    for (let i = 0; i < limit && lums.length < maxSamples; i++) {
+      const el = nodes[i];
       if (!hasDirectText(el)) continue;
 
       const rect = el.getBoundingClientRect();
@@ -402,6 +481,39 @@
 
       colors.push(parsed);
       lums.push(colorApi.luminance(parsed));
+    }
+  }
+
+  /** Prioritizes primary reading content (<main>, <article>, headings, paragraphs) over navbar links. */
+  function sampleTextColors(win, doc) {
+    const body = doc.body;
+    if (!body || typeof body.querySelectorAll !== 'function') {
+      return { colors: [], lums: [] };
+    }
+
+    const vh = win.innerHeight || 800;
+    const vw = win.innerWidth || 1200;
+    const colors = [];
+    const lums = [];
+
+    const primaryNodes = body.querySelectorAll('main p, article p, main h1, main h2, article h1, article h2, p, h1, h2, h3');
+    collectTextSamplesFromList(primaryNodes, win, vh, vw, colors, lums, 120, 24);
+
+    if (lums.length < 10) {
+      const secondaryNodes = body.querySelectorAll('li, td, label, span, div, a');
+      collectTextSamplesFromList(secondaryNodes, win, vh, vw, colors, lums, 120, 24);
+    }
+
+    // Peek inside a few open Shadow DOM hosts when main document text is sparse.
+    if (lums.length < 8) {
+      const hosts = body.querySelectorAll('*');
+      const maxHosts = Math.min(hosts.length, 80);
+      for (let i = 0; i < maxHosts && lums.length < 24; i++) {
+        const sr = hosts[i].shadowRoot;
+        if (!sr || typeof sr.querySelectorAll !== 'function') continue;
+        const inner = sr.querySelectorAll('p, h1, h2, h3, span, div');
+        collectTextSamplesFromList(inner, win, vh, vw, colors, lums, 40, 24);
+      }
     }
 
     return { colors, lums };
@@ -424,11 +536,11 @@
 
   function collectDomSignals(win, doc) {
     const html = doc.documentElement;
-    // Temporarily strip AutoDark's root white-backdrop fallback so re-probes always read true site colors.
-    const hadFillAttr = html && html.hasAttribute && html.hasAttribute(PROBE_FILL_ATTR);
-    if (hadFillAttr) {
-      html.removeAttribute(PROBE_FILL_ATTR);
-    }
+    // Temporarily strip AutoDark's own root attributes so re-probes ALWAYS read true site colors.
+    const prevRootAttr = html && html.getAttribute ? html.getAttribute(PROBE_ROOT_ATTR) : null;
+    const hadFillAttr = Boolean(html && html.hasAttribute && html.hasAttribute(PROBE_FILL_ATTR));
+    if (prevRootAttr !== null) html.removeAttribute(PROBE_ROOT_ATTR);
+    if (hadFillAttr) html.removeAttribute(PROBE_FILL_ATTR);
 
     try {
       const prefersDark = Boolean(
@@ -442,6 +554,7 @@
 
       const vp = sampleViewportBackgrounds(win, doc, rootBg);
       const txt = sampleTextColors(win, doc);
+      const mainArticleLight = vp.darkRatio >= 0.55 ? detectLightArticleBelowFold(win, doc) : false;
 
       const repBg = vp.colors.length >= 3 ? representativeColor(vp.colors, rootBg) : rootBg;
       const repText = txt.colors.length > 0 ? representativeColor(txt.colors, null) : null;
@@ -453,6 +566,7 @@
         viewportSamples: vp.lums.length,
         textMedianLum: txt.lums.length > 0 ? colorApi.median(txt.lums) : null,
         textSamples: txt.lums.length,
+        mainArticleLight,
         colorScheme,
         prefersDark,
         themeAttr,
@@ -467,9 +581,8 @@
         })(),
       };
     } finally {
-      if (hadFillAttr && html) {
-        html.setAttribute(PROBE_FILL_ATTR, '1');
-      }
+      if (prevRootAttr !== null && html) html.setAttribute(PROBE_ROOT_ATTR, prevRootAttr);
+      if (hadFillAttr && html) html.setAttribute(PROBE_FILL_ATTR, '1');
     }
   }
 
@@ -486,6 +599,8 @@
 
   const api = {
     DARK_BG_THRESHOLD,
+    THEME_ATTR_NAMES,
+    PROBE_ROOT_ATTR,
     PROBE_FILL_ATTR,
     evaluateSignals,
     detectThemeAttribute,

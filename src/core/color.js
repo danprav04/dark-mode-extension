@@ -1,5 +1,6 @@
 /**
  * Color parsing, alpha compositing, WCAG relative luminance, and gradient helpers.
+ * Supports hex, rgb/rgba, hsl/hsla, hwb, color(srgb|srgb-linear|display-p3), oklab, and oklch.
  * Dual-mode: works in Chrome content scripts, service workers, extension pages, and Node.js.
  */
 (function initAutoDarkColor(root) {
@@ -11,10 +12,26 @@
     white: { r: 255, g: 255, b: 255, a: 1 },
     gray: { r: 128, g: 128, b: 128, a: 1 },
     grey: { r: 128, g: 128, b: 128, a: 1 },
+    darkgray: { r: 169, g: 169, b: 169, a: 1 },
+    darkgrey: { r: 169, g: 169, b: 169, a: 1 },
+    lightgray: { r: 211, g: 211, b: 211, a: 1 },
+    lightgrey: { r: 211, g: 211, b: 211, a: 1 },
+    dimgray: { r: 105, g: 105, b: 105, a: 1 },
+    dimgrey: { r: 105, g: 105, b: 105, a: 1 },
     silver: { r: 192, g: 192, b: 192, a: 1 },
     whitesmoke: { r: 245, g: 245, b: 245, a: 1 },
     ivory: { r: 255, g: 255, b: 240, a: 1 },
     snow: { r: 255, g: 250, b: 250, a: 1 },
+    ghostwhite: { r: 248, g: 248, b: 255, a: 1 },
+    aliceblue: { r: 240, g: 248, b: 255, a: 1 },
+    beige: { r: 245, g: 245, b: 220, a: 1 },
+    linen: { r: 250, g: 240, b: 230, a: 1 },
+    cream: { r: 255, g: 253, b: 208, a: 1 },
+    navy: { r: 0, g: 0, b: 128, a: 1 },
+    midnightblue: { r: 25, g: 25, b: 112, a: 1 },
+    darkslategray: { r: 47, g: 79, b: 79, a: 1 },
+    darkslategrey: { r: 47, g: 79, b: 79, a: 1 },
+    charcoal: { r: 54, g: 69, b: 79, a: 1 },
     red: { r: 255, g: 0, b: 0, a: 1 },
     green: { r: 0, g: 128, b: 0, a: 1 },
     blue: { r: 0, g: 0, b: 255, a: 1 },
@@ -25,7 +42,7 @@
   }
 
   function parseAlpha(token) {
-    if (!token) return 1;
+    if (!token || token === 'none') return token === 'none' ? 0 : 1;
     const trimmed = token.trim();
     if (trimmed.endsWith('%')) {
       const pct = parseFloat(trimmed);
@@ -37,6 +54,7 @@
 
   function parseRgbChannel(token) {
     const trimmed = token.trim();
+    if (trimmed === 'none') return 0;
     if (trimmed.endsWith('%')) {
       const pct = parseFloat(trimmed);
       return Number.isFinite(pct) ? clamp((pct / 100) * 255, 0, 255) : NaN;
@@ -47,6 +65,7 @@
 
   function parseAngleToDegrees(token) {
     const trimmed = token.trim().toLowerCase();
+    if (trimmed === 'none') return 0;
     const num = parseFloat(trimmed);
     if (!Number.isFinite(num)) return NaN;
     if (trimmed.endsWith('rad')) return num * (180 / Math.PI);
@@ -56,7 +75,6 @@
   }
 
   function splitArgs(raw) {
-    // Support both comma-separated and CSS Color 4 space/slash syntax.
     const slashSplit = raw.split('/');
     const mainPart = slashSplit[0].trim();
     const alphaPart = slashSplit.length > 1 ? slashSplit[1].trim() : null;
@@ -68,6 +86,7 @@
 
   function parseHex(str) {
     const hex = str.slice(1);
+    if (!/^[0-9a-f]+$/i.test(hex)) return null;
     if (hex.length === 3 || hex.length === 4) {
       const r = parseInt(hex[0] + hex[0], 16);
       const g = parseInt(hex[1] + hex[1], 16);
@@ -106,14 +125,49 @@
     };
   }
 
+  function hwbToRgb(hDeg, w, b) {
+    const total = w + b;
+    if (total >= 1) {
+      const gray = (w / total) * 255;
+      return { r: gray, g: gray, b: gray };
+    }
+    const base = hslToRgb(hDeg, 1, 0.5);
+    const scale = 1 - total;
+    return {
+      r: base.r * scale + w * 255,
+      g: base.g * scale + w * 255,
+      b: base.b * scale + w * 255,
+    };
+  }
+
   function linearToSrgb(val) {
     const c = clamp(val, 0, 1);
     return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
   }
 
-  function srgbToLinear(byteVal) {
-    const c = clamp(byteVal / 255, 0, 1);
+  function srgbChannelToLinear(cNorm) {
+    const c = clamp(cNorm, 0, 1);
     return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+
+  function srgbToLinear(byteVal) {
+    return srgbChannelToLinear(byteVal / 255);
+  }
+
+  /** Converts Display-P3 channels (0..1) into sRGB (0..255). */
+  function displayP3ToRgb(rP3, gP3, bP3) {
+    const lr = srgbChannelToLinear(rP3);
+    const lg = srgbChannelToLinear(gP3);
+    const lb = srgbChannelToLinear(bP3);
+    // Display-P3 linear -> linear sRGB matrix (CSS Color 4)
+    const sr = 1.2249401 * lr - 0.2249402 * lg;
+    const sg = -0.0420569 * lr + 1.0420571 * lg;
+    const sb = -0.0196376 * lr - 0.0786361 * lg + 1.0982735 * lb;
+    return {
+      r: linearToSrgb(sr) * 255,
+      g: linearToSrgb(sg) * 255,
+      b: linearToSrgb(sb) * 255,
+    };
   }
 
   /** Converts OKLab (L in 0..1, a/b approx -0.4..0.4) to sRGB 0..255. */
@@ -139,6 +193,7 @@
 
   function parseUnitOrPercent(token, percentScale) {
     const trimmed = token.trim();
+    if (trimmed === 'none') return 0;
     if (trimmed.endsWith('%')) {
       const pct = parseFloat(trimmed);
       return Number.isFinite(pct) ? (pct / 100) * percentScale : NaN;
@@ -182,8 +237,8 @@
       const { components, alphaPart } = splitArgs(body);
       if (components.length < 3) return null;
       const h = parseAngleToDegrees(components[0]);
-      const s = clamp(parseFloat(components[1]) / 100, 0, 1);
-      const l = clamp(parseFloat(components[2]) / 100, 0, 1);
+      const s = clamp(parseUnitOrPercent(components[1], 1), 0, 1);
+      const l = clamp(parseUnitOrPercent(components[2], 1), 0, 1);
       if (![h, s, l].every(Number.isFinite)) return null;
       const a = alphaPart !== null
         ? parseAlpha(alphaPart)
@@ -191,17 +246,47 @@
       return { ...hslToRgb(h, s, l), a };
     }
 
+    if (fn === 'hwb') {
+      const { components, alphaPart } = splitArgs(body);
+      if (components.length < 3) return null;
+      const h = parseAngleToDegrees(components[0]);
+      const w = clamp(parseUnitOrPercent(components[1], 1), 0, 1);
+      const b = clamp(parseUnitOrPercent(components[2], 1), 0, 1);
+      if (![h, w, b].every(Number.isFinite)) return null;
+      const a = alphaPart !== null ? parseAlpha(alphaPart) : 1;
+      return { ...hwbToRgb(h, w, b), a };
+    }
+
     if (fn === 'color') {
       const { components, alphaPart } = splitArgs(body);
       if (components.length < 4) return null;
       const space = components[0];
-      if (space !== 'srgb' && space !== 'display-p3') return null;
-      const r = clamp(parseUnitOrPercent(components[1], 1), 0, 1) * 255;
-      const g = clamp(parseUnitOrPercent(components[2], 1), 0, 1) * 255;
-      const b = clamp(parseUnitOrPercent(components[3], 1), 0, 1) * 255;
-      if (![r, g, b].every(Number.isFinite)) return null;
+      const c1 = parseUnitOrPercent(components[1], 1);
+      const c2 = parseUnitOrPercent(components[2], 1);
+      const c3 = parseUnitOrPercent(components[3], 1);
+      if (![c1, c2, c3].every(Number.isFinite)) return null;
       const a = alphaPart !== null ? parseAlpha(alphaPart) : 1;
-      return { r, g, b, a };
+
+      if (space === 'srgb') {
+        return {
+          r: clamp(c1, 0, 1) * 255,
+          g: clamp(c2, 0, 1) * 255,
+          b: clamp(c3, 0, 1) * 255,
+          a,
+        };
+      }
+      if (space === 'srgb-linear') {
+        return {
+          r: linearToSrgb(c1) * 255,
+          g: linearToSrgb(c2) * 255,
+          b: linearToSrgb(c3) * 255,
+          a,
+        };
+      }
+      if (space === 'display-p3') {
+        return { ...displayP3ToRgb(c1, c2, c3), a };
+      }
+      return null;
     }
 
     if (fn === 'oklab') {
@@ -220,7 +305,7 @@
       if (components.length < 3) return null;
       const L = clamp(parseUnitOrPercent(components[0], 1), 0, 1);
       const C = Math.max(0, parseUnitOrPercent(components[1], 0.4));
-      const hDeg = components[2] === 'none' ? 0 : parseAngleToDegrees(components[2]);
+      const hDeg = parseAngleToDegrees(components[2]);
       if (![L, C, hDeg].every(Number.isFinite)) return null;
       const hRad = (hDeg * Math.PI) / 180;
       const a = alphaPart !== null ? parseAlpha(alphaPart) : 1;
@@ -255,31 +340,54 @@
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
 
-  function isDark(color, threshold = 0.28) {
+  function isDark(color, threshold = 0.18) {
     return luminance(color) < threshold;
   }
 
   function rgbToHex(color) {
-    if (!color) return '#ffffff';
+    if (!color || ![color.r, color.g, color.b].every(Number.isFinite)) return '#ffffff';
     const toHex = (n) => Math.round(clamp(n, 0, 255)).toString(16).padStart(2, '0');
     return `#${toHex(color.r)}${toHex(color.g)}${toHex(color.b)}`;
   }
 
-  const GRADIENT_COLOR_RE =
-    /(?:rgba?|hsla?|oklch|oklab|color)\([^()]+\)|#[0-9a-f]{3,8}\b/gi;
+  const GRADIENT_STOP_RE =
+    /(?:rgba?|hsla?|hwb|oklch|oklab|color)\([^()]+\)|#[0-9a-f]{3,8}\b|\b(?:transparent|black|white|gray|grey|darkgray|darkgrey|lightgray|lightgrey|dimgray|dimgrey|silver|whitesmoke|ivory|snow|ghostwhite|aliceblue|beige|linen|navy|midnightblue|darkslategray|darkslategrey)\b/gi;
 
-  /** Extracts non-transparent color stops from CSS gradient background-image strings. */
+  /**
+   * Extracts gradient color stops (including transparent stops so fade-out overlays don't look solid opaque).
+   * Parses only inside gradient(...) function calls.
+   */
   function extractGradientColors(bgImage) {
     if (!bgImage || typeof bgImage !== 'string' || !bgImage.includes('gradient(')) {
       return [];
     }
-    const matches = bgImage.match(GRADIENT_COLOR_RE) || [];
     const colors = [];
-    for (const token of matches) {
-      const parsed = parseColor(token);
-      if (parsed && parsed.a > 0.05) {
-        colors.push(parsed);
+    let idx = 0;
+    const lower = bgImage.toLowerCase();
+    while (idx < lower.length) {
+      const gPos = lower.indexOf('gradient(', idx);
+      if (gPos === -1) break;
+      const openIdx = gPos + 'gradient'.length;
+      let depth = 0;
+      let closeIdx = -1;
+      for (let i = openIdx; i < bgImage.length; i++) {
+        if (bgImage[i] === '(') depth++;
+        else if (bgImage[i] === ')') {
+          depth--;
+          if (depth === 0) {
+            closeIdx = i;
+            break;
+          }
+        }
       }
+      if (closeIdx === -1) break;
+      const body = bgImage.slice(openIdx + 1, closeIdx);
+      const matches = body.match(GRADIENT_STOP_RE) || [];
+      for (const token of matches) {
+        const parsed = parseColor(token);
+        if (parsed) colors.push(parsed);
+      }
+      idx = closeIdx + 1;
     }
     return colors;
   }
@@ -293,14 +401,14 @@
     let a = 0;
     for (const c of colors) {
       const w = clamp(c.a ?? 1, 0, 1);
+      a += w;
       if (w <= 0) continue;
       r += c.r * w;
       g += c.g * w;
       b += c.b * w;
-      a += w;
       totalW += w;
     }
-    if (totalW <= 0) return null;
+    if (totalW <= 0) return { r: 0, g: 0, b: 0, a: 0 };
     return {
       r: r / totalW,
       g: g / totalW,
@@ -318,6 +426,34 @@
       : sorted[mid];
   }
 
+  /**
+   * Produces a soft-darkened hex equivalent of a light theme-color meta value
+   * matching AutoDark's obsidian invert(0.92) + hue-rotate(180deg) feel.
+   */
+  function darkenThemeColor(color, invertAmount = 0.92) {
+    if (!color || !Number.isFinite(color.r)) return '#141414';
+    if (luminance(color) < 0.2) return rgbToHex(color);
+    // Approximate hue-preserving inversion via inverted lightness in HSL space.
+    const r = color.r / 255;
+    const g = color.g / 255;
+    const b = color.b / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    const l = (max + min) / 2;
+    let h = 0;
+    let s = 0;
+    if (d !== 0) {
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+      else if (max === g) h = ((b - r) / d + 2) * 60;
+      else h = ((r - g) / d + 4) * 60;
+    }
+    const targetL = clamp(1 - l * invertAmount, 0.08, 0.28);
+    const targetS = s * 0.72;
+    return rgbToHex({ ...hslToRgb(h, targetS, targetL), a: 1 });
+  }
+
   const api = {
     parseColor,
     composite,
@@ -327,6 +463,7 @@
     extractGradientColors,
     averageColors,
     median,
+    darkenThemeColor,
   };
 
   root.AutoDarkColor = api;

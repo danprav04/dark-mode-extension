@@ -7,17 +7,17 @@
 
   const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
-    exceptions: [],
-    forceDark: [],
+    exceptions: Object.freeze([]),
+    forceDark: Object.freeze([]),
     brightness: 100,
     contrast: 100,
     warmth: 0,
   });
 
   const LIMITS = Object.freeze({
-    brightness: { min: 80, max: 115 },
-    contrast: { min: 85, max: 115 },
-    warmth: { min: 0, max: 40 },
+    brightness: Object.freeze({ min: 80, max: 115 }),
+    contrast: Object.freeze({ min: 85, max: 115 }),
+    warmth: Object.freeze({ min: 0, max: 40 }),
   });
 
   const UNSUPPORTED_HOSTS = new Set([
@@ -31,11 +31,30 @@
   }
 
   function stripLeadingWww(host) {
-    return host.startsWith('www.') && host.length > 4 ? host.slice(4) : host;
+    if (host.startsWith('www.') && host.length > 4) {
+      const rest = host.slice(4);
+      // Avoid turning "www.com" into "com".
+      if (rest.includes('.')) return rest;
+    }
+    return host;
+  }
+
+  function isValidIpv4OrHost(host) {
+    if (host.startsWith('[') && host.endsWith(']')) {
+      const inner = host.slice(1, -1);
+      return /^[0-9a-f:]+$/.test(inner) && inner.includes(':');
+    }
+    if (host.includes(':') || host.includes('[') || host.includes(']')) return false;
+    if (!/^[a-z0-9.-]+$/.test(host)) return false;
+    if (host.startsWith('.') || host.endsWith('.') || host.includes('..')) return false;
+    const labels = host.split('.');
+    return labels.every(
+      (label) => label.length > 0 && label.length <= 63 && !label.startsWith('-') && !label.endsWith('-'),
+    );
   }
 
   /**
-   * Normalizes a hostname, wildcard (`*.example.com`), or full URL into a canonical pattern.
+   * Normalizes a hostname, wildcard (`*.example.com`), IDN domain, or full URL into a canonical pattern.
    * Returns null if invalid or unsupported.
    */
   function normalizeHostname(input, { allowWildcard = true } = {}) {
@@ -48,40 +67,48 @@
       if (!allowWildcard) return null;
       isWildcard = true;
       raw = raw.slice(2);
+      if (!raw || raw.includes('://') || raw.includes('*')) return null;
     }
 
+    let parsedHost = null;
     if (raw.includes('://')) {
       try {
         const parsed = new URL(raw);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-        raw = parsed.hostname.toLowerCase();
+        parsedHost = parsed.hostname.toLowerCase();
       } catch {
         return null;
       }
     } else {
-      // Drop any trailing path/query/hash
-      raw = raw.split(/[/?#]/)[0];
-      // Strip port for non-IPv6 or bracketed IPv6
-      if (raw.startsWith('[')) {
-        const closeIdx = raw.indexOf(']');
+      const hostAndPort = raw.split(/[/?#]/)[0];
+      if (!hostAndPort) return null;
+      // Validate explicit port strictly numeric when present.
+      if (hostAndPort.startsWith('[')) {
+        const closeIdx = hostAndPort.indexOf(']');
         if (closeIdx === -1) return null;
-        raw = raw.slice(0, closeIdx + 1);
+        const afterBracket = hostAndPort.slice(closeIdx + 1);
+        if (afterBracket && !/^:\d{1,5}$/.test(afterBracket)) return null;
+        parsedHost = hostAndPort.slice(0, closeIdx + 1);
       } else {
-        const colonIdx = raw.lastIndexOf(':');
-        if (colonIdx !== -1 && raw.indexOf(':') === colonIdx) {
-          raw = raw.slice(0, colonIdx);
+        const colonIdx = hostAndPort.indexOf(':');
+        if (colonIdx !== -1) {
+          const portPart = hostAndPort.slice(colonIdx + 1);
+          if (!/^\d{1,5}$/.test(portPart)) return null;
+        }
+        const rawHost = colonIdx !== -1 ? hostAndPort.slice(0, colonIdx) : hostAndPort;
+        // Leverage URL parser to convert IDN Unicode domains to canonical punycode.
+        try {
+          parsedHost = new URL(`https://${rawHost}`).hostname.toLowerCase();
+        } catch {
+          return null;
         }
       }
     }
 
-    raw = raw.replace(/\.+$/, '');
-    if (!raw) return null;
+    parsedHost = parsedHost.replace(/\.+$/, '');
+    if (!parsedHost || !isValidIpv4OrHost(parsedHost)) return null;
 
-    // Basic character validation (letters, digits, hyphens, dots, IPv6 brackets/colons)
-    if (!/^[a-z0-9.\-:\[\]]+$/.test(raw)) return null;
-    if (raw.startsWith('.') || raw.startsWith('-') || raw.includes('..')) return null;
-
-    const clean = stripLeadingWww(raw);
+    const clean = stripLeadingWww(parsedHost);
     if (!clean || clean === '*') return null;
 
     return isWildcard ? `*.${clean}` : clean;
@@ -219,6 +246,13 @@
     return setSiteMode(settings, host, current === 'light' ? 'auto' : 'light');
   }
 
+  function hasValidImportShape(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    const allowedKeys = new Set(Object.keys(DEFAULT_SETTINGS));
+    const keys = Object.keys(obj);
+    return keys.length > 0 && keys.some((k) => allowedKeys.has(k));
+  }
+
   const api = {
     DEFAULT_SETTINGS,
     LIMITS,
@@ -231,6 +265,7 @@
     getSiteMode,
     setSiteMode,
     toggleSiteException,
+    hasValidImportShape,
   };
 
   root.AutoDarkSettings = api;
