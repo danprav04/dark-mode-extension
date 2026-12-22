@@ -50,4 +50,18 @@ describe('dynamic theme engine CSS builder', () => {
     for (let i = 0; i < 100; i++) opaqueDark[i * 4 + 3] = 255;
     assert.equal(theme.isMonochromeDarkLogoPixels(opaqueDark), false);
   });
+
+  it('builds toolbar-safe, print-hidden backdrop-filter CSS for Chrome PDFs', () => {
+    const defaultPdfCss = theme.buildPdfCss({ brightness: 100, contrast: 100, warmth: 0 });
+    assert.match(defaultPdfCss, /inset:\s*56px 0 0 0 !important;/);
+    assert.match(defaultPdfCss, /pointer-events:\s*none !important;/);
+    assert.match(defaultPdfCss, /backdrop-filter:\s*invert\(0\.92\) hue-rotate\(180deg\) !important;/);
+    assert.match(defaultPdfCss, /@media print[\s\S]*display:\s*none !important;/);
+
+    const warmPdfCss = theme.buildPdfCss({ brightness: 95, contrast: 105, warmth: 10 });
+    assert.match(
+      warmPdfCss,
+      /backdrop-filter:\s*invert\(0\.92\) hue-rotate\(180deg\) brightness\(95%\) contrast\(105%\) sepia\(10%\) !important;/,
+    );
+  });
 });
