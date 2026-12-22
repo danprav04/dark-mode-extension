@@ -1,7 +1,10 @@
 /**
- * Smart CSS dark-mode theme builder, Shadow DOM media protector,
- * raster background-image scanner, monochrome-logo detector, and theme-color sync.
- * Dual-mode: pure CSS/pattern helpers run in Node.js tests; DOM helpers run in content scripts.
+ * AutoDark Dynamic Theme Engine.
+ * Rewrites light surfaces, dark text, light borders, gradients, and monochrome icons
+ * onto a neutral obsidian palette while preserving dark headers/navbars, saturated accents,
+ * photos, videos, SVGs, QR codes, emojis, and native font rendering.
+ *
+ * Dual-mode: pure CSS/filter builders run in Node.js tests; DOM engine runs in content scripts.
  */
 (function initAutoDarkTheme(root) {
   'use strict';
@@ -11,162 +14,123 @@
       ? require('../core/color.js')
       : root.AutoDarkColor);
 
+  const paletteApi =
+    (typeof module !== 'undefined' && module.exports && typeof require === 'function'
+      ? require('../core/palette.js')
+      : root.AutoDarkPalette);
+
   const STYLE_ID = 'autodark-theme-style';
+  const DYNAMIC_STYLE_ID = 'autodark-dynamic-rules';
   const ROOT_ATTR = 'data-autodark';
   const FILL_ATTR = 'data-autodark-fill';
-  const BG_ATTR = 'data-autodark-bg';
   const MONO_LOGO_ATTR = 'data-autodark-mono-logo';
   const SHADOW_STYLE_ATTR = 'data-autodark-shadow';
   const META_CREATED_ATTR = 'data-autodark-meta';
   const META_ORIG_ATTR = 'data-autodark-orig-color';
 
-  // Invert slightly below 1.0 so pure white becomes soft obsidian (#141414) instead of harsh #000.
-  const INVERT_AMOUNT = 0.92;
+  const AD_BG = 'data-ad-bg';
+  const AD_FG = 'data-ad-fg';
+  const AD_BI = 'data-ad-bi';
+  const AD_BD = 'data-ad-bd';
+  const AD_BDT = 'data-ad-bdt';
+  const AD_BDR = 'data-ad-bdr';
+  const AD_BDB = 'data-ad-bdb';
+  const AD_BDL = 'data-ad-bdl';
+  const AD_OL = 'data-ad-ol';
+  const AD_FILL = 'data-ad-fill';
+  const AD_STROKE = 'data-ad-stroke';
+  const AD_BF = 'data-ad-bf';
+  const AD_AF = 'data-ad-af';
 
-  const VIDEO_IFRAME_SELECTORS = [
-    'iframe[src*="youtube.com/embed" i]',
-    'iframe[src*="youtube-nocookie.com/embed" i]',
-    'iframe[src*="player.vimeo.com" i]',
-    'iframe[src*="player.twitch.tv" i]',
-    'iframe[src*="loom.com/embed" i]',
-    'iframe[src*="dailymotion.com/embed" i]',
-    'iframe[src*="maps.google." i]',
-    'iframe[src*="google.com/maps/embed" i]',
-    'iframe[src*="openstreetmap.org/export/embed" i]',
-    'iframe[src*="wistia." i]',
-    'iframe[src*="player.bilibili.com" i]',
-    'iframe[src*="open.spotify.com/embed" i]',
-    'iframe[src*="w.soundcloud.com/player" i]',
-    'iframe[src*="streamable.com/" i]',
-    'iframe[src*="embed.ted.com" i]',
-    'iframe[src*="tiktok.com/embed" i]',
-    'iframe[src*="jwplatform.com" i]',
-    'iframe[src*="players.brightcove.net" i]',
-    'iframe[src*="google.com/recaptcha" i]',
-    'iframe[src*="hcaptcha.com" i]',
-    'iframe[src*="challenges.cloudflare.com" i]',
+  const ALL_AD_ATTRS = [
+    AD_BG, AD_FG, AD_BI, AD_BD, AD_BDT, AD_BDR, AD_BDB, AD_BDL,
+    AD_OL, AD_FILL, AD_STROKE, AD_BF, AD_AF, MONO_LOGO_ATTR,
   ];
 
-  const QR_CODE_SELECTORS = [
-    'img[alt*="qr code" i]',
-    'img[alt*="qrcode" i]',
-    'img[aria-label*="qr code" i]',
-    'img[class*="qrcode" i]',
-    'img[class*="qr-code" i]',
-    'img[id*="qrcode" i]',
-    'img[id*="qr-code" i]',
-    'img[src*="qrcode" i]',
-    'img[src*="qr-code" i]',
-    'canvas[class*="qrcode" i]',
-    'canvas[class*="qr-code" i]',
-    'canvas[id*="qrcode" i]',
-    'canvas[id*="qr-code" i]',
-    'canvas[aria-label*="qr" i]',
-    'svg[class*="qrcode" i]',
-    'svg[class*="qr-code" i]',
-    'svg[id*="qrcode" i]',
-    'svg[id*="qr-code" i]',
-    'svg[aria-label*="qr" i]',
-    '[class*="barcode" i] :is(img, canvas, svg)',
-  ];
+  const SKIP_TAGS = new Set([
+    'SCRIPT', 'STYLE', 'META', 'LINK', 'TITLE', 'HEAD', 'NOSCRIPT', 'BR', 'WBR', 'TEMPLATE',
+  ]);
+  const MEDIA_TAGS = new Set(['IMG', 'VIDEO', 'PICTURE', 'CANVAS', 'OBJECT', 'EMBED', 'IFRAME']);
+  const INTERACTIVE_TAGS = new Set(['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA']);
+  const SMALL_ACCENT_CLASS_RE = /\b(?:badge|btn|button|pill|chip|tag|swatch|label|alert-dot|notif|count|avatar)\b/i;
 
-  const BASE_MEDIA_SELECTORS = [
-    'img',
-    'video',
-    'object',
-    'embed',
-    'input[type="image"]',
-  ];
+  const MAX_INITIAL_ELEMENTS = 4000;
+  const MAX_EXTRA_ELEMENTS = 600;
+  const OBSIDIAN_BASE = { r: 19, g: 21, b: 25, a: 1 }; // #131519
 
-  const RASTER_SCAN_SELECTOR =
-    '[style*="background"], main, aside, nav, footer, section, header, figure, article, li, button, div, a, span, body';
-
-  const patchedShadowRoots = new Set();
-  const scannedBgNodes = new WeakSet();
+  const ruleRegistry = new Map();
+  const shadowRoots = new Set();
   const scannedLogoNodes = new WeakSet();
-  let sharedShadowSheet = null;
+  const effectiveBgMap = new WeakMap();
+  const preservedBrightSet = new WeakSet();
+  const processedSheets = new WeakSet();
+
+  let dynamicRulesCss = '';
+  let sheetMirrorCss = '';
   let metaObserverSuppress = false;
+  let sharedShadowSheet = null;
+  let lastRulesVersion = 0;
+  let rulesVersion = 0;
+
+  function tokenFromCssValue(value) {
+    let h = 2166136261;
+    for (let i = 0; i < value.length; i++) {
+      h ^= value.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
 
   function buildRootFilter(settings = {}) {
     const brightness = Number.isFinite(Number(settings.brightness)) ? Number(settings.brightness) : 100;
     const contrast = Number.isFinite(Number(settings.contrast)) ? Number(settings.contrast) : 100;
     const warmth = Number.isFinite(Number(settings.warmth)) ? Number(settings.warmth) : 0;
 
-    const parts = [
-      `invert(${INVERT_AMOUNT})`,
-      'hue-rotate(180deg)',
-    ];
+    const parts = [];
     if (brightness !== 100) parts.push(`brightness(${brightness}%)`);
     if (contrast !== 100) parts.push(`contrast(${contrast}%)`);
     if (warmth > 0) parts.push(`sepia(${warmth}%)`);
-    return parts.join(' ');
-  }
-
-  // Exact polarity reversal without contrast() boost, preventing 8-bit shadow/highlight clipping.
-  function buildMediaFilter() {
-    return 'invert(1) hue-rotate(180deg)';
+    return parts.length > 0 ? parts.join(' ') : 'none';
   }
 
   function buildThemeCss(settings = {}) {
-    const rootFilter = buildRootFilter(settings);
-    const mediaFilter = buildMediaFilter();
-    const uninvertTargets = [
-      ...BASE_MEDIA_SELECTORS,
-      `[${BG_ATTR}="1"]`,
-      ...VIDEO_IFRAME_SELECTORS,
-      ...QR_CODE_SELECTORS,
-    ].join(', ');
+    const tuningFilter = buildRootFilter(settings);
+    const filterRule = tuningFilter !== 'none' ? `\n    filter: ${tuningFilter} !important;` : '';
 
-    const nestedResetTargets = [
-      ...BASE_MEDIA_SELECTORS,
-      `[${BG_ATTR}="1"]`,
-      ...VIDEO_IFRAME_SELECTORS,
-      ...QR_CODE_SELECTORS,
-    ].join(', ');
-
-    return `/* AutoDark — applied only to non-dark pages on screen */
+    return `/* AutoDark Dynamic Theme — preserves dark headers, accents, media, and native text */
 @media screen {
   html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) {
-    filter: ${rootFilter} !important;
     color-scheme: dark !important;
-    min-height: 100%;
+    min-height: 100%;${filterRule}
   }
 
-  /* Keep UA default text black before inversion so dark viewport scrollbars never hide bare-HTML text. */
   :where(html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))) {
-    color: #000000;
-  }
-
-  html[${ROOT_ATTR}="on"][${FILL_ATTR}="1"]:not(:has(:fullscreen)) {
-    background-color: #ffffff !important;
-  }
-
-  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, select, textarea) {
-    color-scheme: light;
+    background-color: #131519;
+    color: #e4e7ed;
   }
 
   :where(html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) body) {
-    color-scheme: light;
+    color: #e4e7ed;
   }
 
-  /* Soft indigo-tinted text selection after invert(0.92) + hue-rotate(180deg). */
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, textarea, select) {
+    color-scheme: dark;
+  }
+
+  :where(html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, textarea, select)) {
+    background-color: #1b1e25;
+    color: #e4e7ed;
+    border-color: #323742;
+  }
+
   html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) ::selection {
-    background-color: #d7bf86 !important;
-    color: #111111 !important;
+    background-color: rgba(94, 106, 210, 0.42) !important;
+    color: #f4f6fb !important;
   }
 
-  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(${uninvertTargets}) {
-    filter: ${mediaFilter} !important;
-  }
-
-  /* Avoid double counter-inversion for media nested inside an un-inverted container. */
-  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is([${BG_ATTR}="1"], object, embed) :is(${nestedResetTargets}) {
-    filter: none !important;
-  }
-
-  /* Keep dark monochrome transparent logos inverted so they remain crisp on obsidian surfaces. */
+  /* Lift dark monochrome transparent logos so they stay crisp on dark headers. */
   html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) img[${MONO_LOGO_ATTR}="1"] {
-    filter: none !important;
+    filter: invert(0.92) brightness(1.06) !important;
   }
 }
 
@@ -176,36 +140,56 @@
     color-scheme: light !important;
     background-color: transparent !important;
   }
-  html[${ROOT_ATTR}="on"] * {
+  html[${ROOT_ATTR}="on"] [${MONO_LOGO_ATTR}="1"] {
     filter: none !important;
   }
 }
 `;
   }
 
-  function buildShadowMediaCss() {
-    const mediaFilter = buildMediaFilter();
-    const targets = [
-      ...BASE_MEDIA_SELECTORS,
-      ...VIDEO_IFRAME_SELECTORS,
-      ...QR_CODE_SELECTORS,
-    ].join(', ');
-    return `@media screen {
-  :is(${targets}) { filter: ${mediaFilter} !important; }
-  img[${MONO_LOGO_ATTR}="1"] { filter: none !important; }
-}`;
+  function registerRule(attr, token, property, value, pseudo = '') {
+    const key = `${attr}:${token}:${pseudo}`;
+    if (ruleRegistry.has(key)) return false;
+    const rootSel = `html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))`;
+    const selector = attr === AD_BG
+      ? `${rootSel}[${attr}="${token}"]${pseudo},${rootSel} [${attr}="${token}"]${pseudo}`
+      : `${rootSel} [${attr}="${token}"]${pseudo}`;
+    ruleRegistry.set(key, `${selector}{${property}:${value} !important;}`);
+    return true;
   }
 
-  function ensureStyleElement(doc) {
-    let style = doc.getElementById(STYLE_ID);
+  function buildDynamicRulesText() {
+    const parts = [];
+    for (const rule of ruleRegistry.values()) parts.push(rule);
+    if (sheetMirrorCss) parts.push(sheetMirrorCss);
+    return `@media screen {\n${parts.join('\n')}\n}\n`;
+  }
+
+  function buildShadowRulesText() {
+    const parts = [];
+    for (const [, rule] of ruleRegistry.entries()) {
+      // :host-context() only accepts a compound selector (no :not(:has(...))), so replace all occurrences cleanly.
+      const shadowRule = rule.replaceAll(
+        `html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))`,
+        `:host-context(html[${ROOT_ATTR}="on"])`,
+      );
+      if (shadowRule) parts.push(shadowRule);
+    }
+    parts.push(
+      `:host-context(html[${ROOT_ATTR}="on"]) img[${MONO_LOGO_ATTR}="1"]{filter:invert(0.92) brightness(1.06) !important;}`,
+    );
+    return `@media screen {\n${parts.join('\n')}\n}\n`;
+  }
+
+  function ensureStyleEl(doc, id) {
+    let style = doc.getElementById(id);
     if (!style) {
       style = doc.createElement('style');
-      style.id = STYLE_ID;
+      style.id = id;
       style.setAttribute('data-autodark-injected', '1');
       const mount = doc.head || doc.documentElement;
       if (mount) mount.appendChild(style);
     } else if (doc.head && style.parentNode === doc.documentElement) {
-      // Relocate early document_start <style> into <head> once available to avoid hydration quirks.
       doc.head.appendChild(style);
     }
     return style;
@@ -213,9 +197,46 @@
 
   function ensureStyleInHead(doc) {
     if (!doc.head) return;
-    const style = doc.getElementById(STYLE_ID);
-    if (style && style.parentNode !== doc.head) {
-      doc.head.appendChild(style);
+    for (const id of [STYLE_ID, DYNAMIC_STYLE_ID]) {
+      const style = doc.getElementById(id);
+      if (style && style.parentNode !== doc.head) {
+        doc.head.appendChild(style);
+      }
+    }
+  }
+
+  function flushDynamicStylesheet(doc, force = false) {
+    if (!force && rulesVersion === lastRulesVersion) return;
+    const style = ensureStyleEl(doc, DYNAMIC_STYLE_ID);
+    dynamicRulesCss = buildDynamicRulesText();
+    if (style.textContent !== dynamicRulesCss) {
+      style.textContent = dynamicRulesCss;
+    }
+    lastRulesVersion = rulesVersion;
+
+    if (shadowRoots.size > 0) {
+      const shadowCss = buildShadowRulesText();
+      for (const sr of shadowRoots) {
+        try {
+          if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in sr) {
+            if (!sharedShadowSheet) sharedShadowSheet = new CSSStyleSheet();
+            sharedShadowSheet.replaceSync(shadowCss);
+            if (!sr.adoptedStyleSheets.includes(sharedShadowSheet)) {
+              sr.adoptedStyleSheets = [...sr.adoptedStyleSheets, sharedShadowSheet];
+            }
+          } else {
+            let s = sr.querySelector && sr.querySelector(`style[${SHADOW_STYLE_ATTR}="1"]`);
+            if (!s && doc.createElement) {
+              s = doc.createElement('style');
+              s.setAttribute(SHADOW_STYLE_ATTR, '1');
+              sr.appendChild(s);
+            }
+            if (s && s.textContent !== shadowCss) s.textContent = shadowCss;
+          }
+        } catch {
+          // Detached or restricted shadow root.
+        }
+      }
     }
   }
 
@@ -223,18 +244,16 @@
     const html = doc.documentElement;
     if (!html) return false;
 
-    const style = ensureStyleElement(doc);
+    const style = ensureStyleEl(doc, STYLE_ID);
     const css = buildThemeCss(settings);
     if (style.textContent !== css) {
       style.textContent = css;
     }
 
+    ensureStyleEl(doc, DYNAMIC_STYLE_ID);
     html.setAttribute(ROOT_ATTR, 'on');
-    if (fillRootBg) {
-      html.setAttribute(FILL_ATTR, '1');
-    } else {
-      html.removeAttribute(FILL_ATTR);
-    }
+    if (fillRootBg) html.setAttribute(FILL_ATTR, '1');
+    else html.removeAttribute(FILL_ATTR);
 
     syncThemeColorMeta(doc, true);
     return true;
@@ -250,18 +269,23 @@
   }
 
   function clearShadowStyles() {
-    for (const sr of patchedShadowRoots) {
+    for (const sr of shadowRoots) {
       try {
         if (sharedShadowSheet && Array.isArray(sr.adoptedStyleSheets)) {
           sr.adoptedStyleSheets = sr.adoptedStyleSheets.filter((s) => s !== sharedShadowSheet);
         }
-        const styleEl = sr.querySelector && sr.querySelector(`style[${SHADOW_STYLE_ATTR}="1"]`);
-        if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+        const s = sr.querySelector && sr.querySelector(`style[${SHADOW_STYLE_ATTR}="1"]`);
+        if (s && s.parentNode) s.parentNode.removeChild(s);
+        if (typeof sr.querySelectorAll === 'function') {
+          for (const attr of ALL_AD_ATTRS) {
+            for (const el of sr.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);
+          }
+        }
       } catch {
         // Detached shadow root.
       }
     }
-    patchedShadowRoots.clear();
+    shadowRoots.clear();
   }
 
   function removeTheme(doc) {
@@ -271,17 +295,16 @@
       html.removeAttribute(FILL_ATTR);
     }
 
-    const style = doc.getElementById(STYLE_ID);
-    if (style && style.parentNode) {
-      style.parentNode.removeChild(style);
+    for (const id of [STYLE_ID, DYNAMIC_STYLE_ID]) {
+      const style = doc.getElementById(id);
+      if (style && style.parentNode) style.parentNode.removeChild(style);
     }
 
     if (typeof doc.querySelectorAll === 'function') {
-      for (const el of doc.querySelectorAll(`[${BG_ATTR}]`)) {
-        el.removeAttribute(BG_ATTR);
-      }
-      for (const el of doc.querySelectorAll(`[${MONO_LOGO_ATTR}]`)) {
-        el.removeAttribute(MONO_LOGO_ATTR);
+      for (const attr of ALL_AD_ATTRS) {
+        for (const el of doc.querySelectorAll(`[${attr}]`)) {
+          el.removeAttribute(attr);
+        }
       }
     }
 
@@ -289,10 +312,6 @@
     syncThemeColorMeta(doc, false);
   }
 
-  /**
-   * Keeps <meta name="theme-color"> aligned with the darkened page so browser UI chrome
-   * (titlebars, PWAs, mobile toolbars) matches obsidian instead of glaring white.
-   */
   function syncThemeColorMeta(doc, enable) {
     if (!doc || !doc.head || metaObserverSuppress) return;
     metaObserverSuppress = true;
@@ -302,7 +321,7 @@
         if (metas.length === 0) {
           const meta = doc.createElement('meta');
           meta.setAttribute('name', 'theme-color');
-          meta.setAttribute('content', '#141414');
+          meta.setAttribute('content', '#131519');
           meta.setAttribute(META_CREATED_ATTR, '1');
           doc.head.appendChild(meta);
         } else {
@@ -312,7 +331,7 @@
               meta.setAttribute(META_ORIG_ATTR, meta.getAttribute('content') || '');
             }
             const parsed = colorApi.parseColor(meta.getAttribute(META_ORIG_ATTR));
-            const darkened = parsed ? colorApi.darkenThemeColor(parsed, INVERT_AMOUNT) : '#141414';
+            const darkened = parsed ? colorApi.darkenThemeColor(parsed, 0.92) : '#131519';
             if (meta.getAttribute('content') !== darkened) {
               meta.setAttribute('content', darkened);
             }
@@ -323,8 +342,7 @@
           if (meta.hasAttribute(META_CREATED_ATTR)) {
             if (meta.parentNode) meta.parentNode.removeChild(meta);
           } else if (meta.hasAttribute(META_ORIG_ATTR)) {
-            const orig = meta.getAttribute(META_ORIG_ATTR);
-            meta.setAttribute('content', orig);
+            meta.setAttribute('content', meta.getAttribute(META_ORIG_ATTR));
             meta.removeAttribute(META_ORIG_ATTR);
           }
         }
@@ -334,218 +352,354 @@
     }
   }
 
-  /**
-   * Injects media counter-inversion styles into open Shadow DOM roots containing media,
-   * since document-level CSS cannot cross shadow boundaries.
-   */
-  function patchShadowDomMedia(doc, rootsToCheck) {
-    const html = doc.documentElement;
-    if (!html || html.getAttribute(ROOT_ATTR) !== 'on') return 0;
-
-    const candidates = rootsToCheck || (doc.body ? doc.body.querySelectorAll('*') : []);
-    const limit = Math.min(candidates.length, 400);
-    let patched = 0;
-
-    function visit(el, depth) {
-      if (!el || depth > 5) return;
-      const sr = el.shadowRoot;
-      if (!sr) return;
-      if (!patchedShadowRoots.has(sr)) {
-        const hasMedia =
-          typeof sr.querySelector === 'function' &&
-          sr.querySelector('img, video, object, embed, input[type="image"], iframe');
-        if (hasMedia) {
-          try {
-            if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in sr) {
-              if (!sharedShadowSheet) {
-                sharedShadowSheet = new CSSStyleSheet();
-                sharedShadowSheet.replaceSync(buildShadowMediaCss());
-              }
-              if (!sr.adoptedStyleSheets.includes(sharedShadowSheet)) {
-                sr.adoptedStyleSheets = [...sr.adoptedStyleSheets, sharedShadowSheet];
-              }
-            } else if (doc.createElement) {
-              const style = doc.createElement('style');
-              style.setAttribute(SHADOW_STYLE_ATTR, '1');
-              style.textContent = buildShadowMediaCss();
-              sr.appendChild(style);
-            }
-            patchedShadowRoots.add(sr);
-            patched++;
-          } catch {
-            // Skip shadow roots blocking stylesheet injection.
-          }
-        }
-      }
-      if (typeof sr.querySelectorAll === 'function') {
-        const nested = sr.querySelectorAll('*');
-        const nestedLimit = Math.min(nested.length, 100);
-        for (let j = 0; j < nestedLimit; j++) {
-          if (nested[j].shadowRoot) visit(nested[j], depth + 1);
-        }
-      }
-    }
-
-    for (let i = 0; i < limit; i++) {
-      if (candidates[i] && candidates[i].shadowRoot) {
-        visit(candidates[i], 0);
-      }
-    }
-    return patched;
+  function hasSmallAccentHint(el, rect) {
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const role = el.getAttribute ? (el.getAttribute('role') || '') : '';
+    const isTinyChip = rect.width > 0 && rect.height > 0 && rect.width <= 120 && rect.height <= 48;
+    const isCompactButton =
+      (INTERACTIVE_TAGS.has(tag) || role === 'button' || SMALL_ACCENT_CLASS_RE.test(cls)) &&
+      rect.width <= 340 &&
+      rect.height <= 90;
+    return isTinyChip || isCompactButton;
   }
 
-  /** Extracts url(...) tokens respecting quoted strings containing parentheses. */
-  function extractUrlTokens(cssValue) {
-    const tokens = [];
-    let i = 0;
-    const lower = cssValue.toLowerCase();
-    while (i < cssValue.length) {
-      const start = lower.indexOf('url(', i);
-      if (start === -1) break;
-      let j = start + 4;
-      while (j < cssValue.length && /\s/.test(cssValue[j])) j++;
-      const quote = cssValue[j] === '"' || cssValue[j] === "'" ? cssValue[j++] : null;
-      let token = '';
-      while (j < cssValue.length) {
-        const ch = cssValue[j];
-        if (ch === '\\' && j + 1 < cssValue.length) {
-          token += cssValue[j + 1];
-          j += 2;
-          continue;
-        }
-        if (quote ? ch === quote : ch === ')') break;
-        token += ch;
-        j++;
-      }
-      if (token.trim()) tokens.push(token.trim());
-      i = j + 1;
-    }
-    return tokens;
-  }
-
-  function isRasterBackgroundUrl(bgImage) {
-    if (!bgImage || typeof bgImage !== 'string') return false;
+  function isRasterUrlBg(bgImage) {
+    if (!bgImage || !bgImage.includes('url(')) return false;
     const lower = bgImage.toLowerCase();
-    if (!lower.includes('url(') && !lower.includes('image-set(')) return false;
-
-    const urls = extractUrlTokens(bgImage);
-    if (urls.length > 0) {
-      return urls.some((rawUrl) => {
-        const u = rawUrl.trim().toLowerCase();
-        if (!u || u.startsWith('data:image/svg+xml')) return false;
-        if (/\.svg(?:[?#]|$)/i.test(u)) return false;
-        return true;
-      });
-    }
-
-    // Fallback for image-set("photo.webp" 1x) without explicit url().
-    const quoted = lower.match(/image-set\(([^)]+)\)/);
-    if (!quoted) return false;
-    return !/\.svg(?:[?#"' ]|$)|data:image\/svg\+xml/i.test(quoted[1]);
+    return !lower.includes('data:image/svg+xml') && !/\.svg(?:[?#"' )]|$)/i.test(lower);
   }
 
-  function isNonRepeatingOrCover(style) {
-    const size = (style.backgroundSize || '').toLowerCase();
-    if (size.includes('cover') || size.includes('contain')) return true;
-    const repeat = (style.backgroundRepeat || '').toLowerCase();
-    if (!repeat) return false;
-    return repeat.split(',').every((part) => part.trim() === 'no-repeat');
-  }
-
-  function hasDarkTextContent(el, win) {
-    if (el.childNodes) {
-      for (let i = 0; i < el.childNodes.length; i++) {
-        const node = el.childNodes[i];
-        if (node.nodeType === 3 && node.nodeValue && node.nodeValue.trim().length > 0) {
-          const fg = colorApi.parseColor(win.getComputedStyle(el).color);
-          if (fg && colorApi.luminance(fg) < 0.18) return true;
-          break;
-        }
-      }
-    }
-    if (typeof el.querySelectorAll !== 'function') return false;
-    const descendants = el.querySelectorAll('h1, h2, h3, h4, p, a, span, li, strong, label');
-    const maxCheck = Math.min(descendants.length, 10);
-    for (let i = 0; i < maxCheck; i++) {
-      const child = descendants[i];
-      if (!child.textContent || !child.textContent.trim()) continue;
-      const fg = colorApi.parseColor(win.getComputedStyle(child).color);
-      if (fg && colorApi.luminance(fg) < 0.18) return true;
-    }
-    return false;
-  }
-
-  function hasTaggedAncestor(el, pendingTagSet) {
-    let curr = el.parentElement;
-    while (curr) {
-      if ((curr.hasAttribute && curr.hasAttribute(BG_ATTR)) || (pendingTagSet && pendingTagSet.has(curr))) {
-        return true;
-      }
+  function isInsideQrCode(el) {
+    let curr = el;
+    for (let i = 0; i < 3 && curr; i++) {
+      const meta = `${curr.id || ''} ${typeof curr.className === 'string' ? curr.className : ''} ${curr.getAttribute?.('aria-label') || ''}`;
+      if (/qr[-_ ]?code|qrcode|barcode|totp/i.test(meta)) return true;
       curr = curr.parentElement;
     }
     return false;
   }
 
-  /**
-   * Two-pass read-then-write scanner for large non-repeating/cover raster CSS backgrounds.
-   * Avoids forced synchronous reflows and removes stale markers when backgrounds change.
-   */
-  function markRasterBackgrounds(win, doc, extraElements = null) {
-    const html = doc.documentElement;
-    if (!html || html.getAttribute(ROOT_ATTR) !== 'on') return 0;
-    if (!doc.body || typeof doc.querySelectorAll !== 'function') return 0;
+  function getEffectiveParentBg(el) {
+    let curr = el.parentElement;
+    while (curr) {
+      if (effectiveBgMap.has(curr)) return effectiveBgMap.get(curr);
+      curr = curr.parentElement;
+    }
+    return OBSIDIAN_BASE;
+  }
 
-    // Pass 0: prune stale markers whose background image disappeared.
-    const staleRemove = [];
-    for (const el of doc.querySelectorAll(`[${BG_ATTR}="1"]`)) {
-      if (!isRasterBackgroundUrl(win.getComputedStyle(el).backgroundImage)) {
-        staleRemove.push(el);
+  /**
+   * Computes element color decisions in batch (read-only phase) and returns pending DOM writes.
+   * Ensures zero forced synchronous reflow and preserves dark navbars/accents/badges cleanly.
+   */
+  function analyzeElement(el, win, writes, newRuleFlag) {
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (!tag || SKIP_TAGS.has(tag)) return;
+
+    const style = win.getComputedStyle(el);
+    if (style.display === 'none') return;
+
+    const isSvgChild = tag === 'PATH' || tag === 'CIRCLE' || tag === 'RECT' || tag === 'POLYGON' || tag === 'LINE' || tag === 'POLYLINE' || tag === 'ELLIPSE';
+    const isMedia = MEDIA_TAGS.has(tag);
+
+    const parentBg = getEffectiveParentBg(el);
+    const parentWasPreservedBright = Boolean(el.parentElement && preservedBrightSet.has(el.parentElement));
+    let elBg = parentBg;
+    let hasPhotoBg = false;
+
+    const attrUpdates = [];
+    const attrRemovals = [];
+
+    function queueColorAttr(attr, property, darkValue, pseudo = '') {
+      if (darkValue) {
+        const token = tokenFromCssValue(darkValue);
+        if (registerRule(attr, token, property, darkValue, pseudo)) {
+          newRuleFlag.changed = true;
+        }
+        attrUpdates.push([attr, token]);
+      } else {
+        attrRemovals.push(attr);
       }
     }
 
-    const rawList = extraElements && extraElements.length > 0
-      ? extraElements
-      : doc.body.querySelectorAll(RASTER_SCAN_SELECTOR);
-
-    const toRead = [];
-    const maxScan = extraElements ? 200 : 450;
-    for (let i = 0; i < rawList.length && toRead.length < maxScan; i++) {
-      const el = rawList[i];
-      if (!el || el.nodeType !== 1) continue;
-      if (el.hasAttribute(BG_ATTR)) continue;
-      if (!extraElements && scannedBgNodes.has(el)) continue;
-      toRead.push(el);
-    }
-
-    // Pass 1: batch all reads before mutating DOM.
-    const toTag = [];
-    const pendingSet = new Set();
-    for (const el of toRead) {
-      scannedBgNodes.add(el);
-      const style = win.getComputedStyle(el);
-      if (!isRasterBackgroundUrl(style.backgroundImage)) continue;
-      if (!isNonRepeatingOrCover(style)) continue;
-
+    if (!isMedia && !isSvgChild) {
       const rect = el.getBoundingClientRect();
-      if (rect.width < 80 || rect.height < 80) continue;
-      if (hasDarkTextContent(el, win)) continue;
-      if (hasTaggedAncestor(el, pendingSet)) continue;
+      const isSmallInteractive = hasSmallAccentHint(el, rect);
 
-      toTag.push(el);
-      pendingSet.add(el);
+      // Background color
+      const parsedBg = colorApi.parseColor(style.backgroundColor);
+      if (parsedBg && parsedBg.a >= 0.05) {
+        const darkBg = paletteApi.transformBackground(parsedBg, { isSmallInteractive });
+        if (darkBg) {
+          queueColorAttr(AD_BG, 'background-color', darkBg);
+          const darkParsed = colorApi.parseColor(darkBg);
+          elBg = colorApi.composite(darkParsed, parentBg);
+        } else {
+          attrRemovals.push(AD_BG);
+          elBg = colorApi.composite(parsedBg, parentBg);
+          // Track preserved bright badges/chips so dark text inside stays dark.
+          if (colorApi.luminance(elBg) > 0.38) {
+            preservedBrightSet.add(el);
+          }
+        }
+      } else {
+        attrRemovals.push(AD_BG);
+        if (parentWasPreservedBright) preservedBrightSet.add(el);
+      }
+
+      // Background gradient (keep url() photos untouched)
+      const bgImg = style.backgroundImage;
+      if (bgImg && bgImg !== 'none') {
+        if (isRasterUrlBg(bgImg) && (!parsedBg || parsedBg.a < 0.5)) {
+          hasPhotoBg = true;
+          attrRemovals.push(AD_BI);
+        } else if (bgImg.includes('gradient(') && !bgImg.includes('url(')) {
+          const darkGrad = paletteApi.transformGradient(bgImg);
+          if (darkGrad) {
+            queueColorAttr(AD_BI, 'background-image', darkGrad);
+            const stops = colorApi.extractGradientColors(darkGrad);
+            const avg = colorApi.averageColors(stops);
+            if (avg && avg.a >= 0.25) elBg = colorApi.composite(avg, elBg);
+          } else {
+            attrRemovals.push(AD_BI);
+          }
+        } else {
+          attrRemovals.push(AD_BI);
+        }
+      } else {
+        attrRemovals.push(AD_BI);
+      }
+
+      effectiveBgMap.set(el, elBg);
+
+      // Text color (context-aware: skips white text on dark navbars and dark text on preserved bright badges!)
+      if (!hasPhotoBg) {
+        const parsedFg = colorApi.parseColor(style.color);
+        if (parsedFg) {
+          if (preservedBrightSet.has(el) && colorApi.luminance(parsedFg) < 0.35) {
+            // Pin dark text explicitly if ancestor dark theme would otherwise override it.
+            queueColorAttr(AD_FG, 'color', colorApi.rgbToHex(parsedFg));
+          } else {
+            const darkFg = paletteApi.transformText(parsedFg, elBg);
+            queueColorAttr(AD_FG, 'color', darkFg);
+          }
+        }
+      } else {
+        attrRemovals.push(AD_FG);
+      }
+
+      // Borders (only check sides with visible width & style)
+      const bwT = parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== 'none';
+      const bwR = parseFloat(style.borderRightWidth) > 0 && style.borderRightStyle !== 'none';
+      const bwB = parseFloat(style.borderBottomWidth) > 0 && style.borderBottomStyle !== 'none';
+      const bwL = parseFloat(style.borderLeftWidth) > 0 && style.borderLeftStyle !== 'none';
+
+      if (bwT || bwR || bwB || bwL) {
+        const sameColors =
+          (!bwT || !bwR || style.borderTopColor === style.borderRightColor) &&
+          (!bwT || !bwB || style.borderTopColor === style.borderBottomColor) &&
+          (!bwT || !bwL || style.borderTopColor === style.borderLeftColor);
+        if (sameColors) {
+          const ref = bwT ? style.borderTopColor : bwR ? style.borderRightColor : bwB ? style.borderBottomColor : style.borderLeftColor;
+          const darkBd = paletteApi.transformBorder(colorApi.parseColor(ref));
+          queueColorAttr(AD_BD, 'border-color', darkBd);
+          attrRemovals.push(AD_BDT, AD_BDR, AD_BDB, AD_BDL);
+        } else {
+          attrRemovals.push(AD_BD);
+          queueColorAttr(AD_BDT, 'border-top-color', bwT ? paletteApi.transformBorder(colorApi.parseColor(style.borderTopColor)) : null);
+          queueColorAttr(AD_BDR, 'border-right-color', bwR ? paletteApi.transformBorder(colorApi.parseColor(style.borderRightColor)) : null);
+          queueColorAttr(AD_BDB, 'border-bottom-color', bwB ? paletteApi.transformBorder(colorApi.parseColor(style.borderBottomColor)) : null);
+          queueColorAttr(AD_BDL, 'border-left-color', bwL ? paletteApi.transformBorder(colorApi.parseColor(style.borderLeftColor)) : null);
+        }
+      } else {
+        attrRemovals.push(AD_BD, AD_BDT, AD_BDR, AD_BDB, AD_BDL);
+      }
+
+      // Outline
+      if (parseFloat(style.outlineWidth) > 0 && style.outlineStyle !== 'none') {
+        const darkOl = paletteApi.transformBorder(colorApi.parseColor(style.outlineColor));
+        queueColorAttr(AD_OL, 'outline-color', darkOl);
+      } else {
+        attrRemovals.push(AD_OL);
+      }
+
+      // Pseudo-elements ::before / ::after backgrounds & text (when rendered with content)
+      for (const [pseudo, attr] of [['::before', AD_BF], ['::after', AD_AF]]) {
+        const ps = win.getComputedStyle(el, pseudo);
+        if (ps && ps.content && ps.content !== 'none' && ps.content !== 'normal') {
+          const pBg = colorApi.parseColor(ps.backgroundColor);
+          const darkPBg = pBg && pBg.a >= 0.1 ? paletteApi.transformBackground(pBg, { isSmallInteractive: true }) : null;
+          if (darkPBg) queueColorAttr(attr, 'background-color', darkPBg, pseudo);
+          else attrRemovals.push(attr);
+        } else {
+          attrRemovals.push(attr);
+        }
+      }
+    } else if (isSvgChild && !preservedBrightSet.has(el.parentElement) && !isInsideQrCode(el)) {
+      // Lift monochrome dark inline SVG icon paths sitting over darkened surfaces.
+      const parentIsDark = colorApi.luminance(parentBg) < 0.25;
+      if (parentIsDark) {
+        const fill = colorApi.parseColor(style.fill);
+        if (fill && fill.a >= 0.4) {
+          const { s, l } = paletteApi.rgbToHsl(fill);
+          if (s < 0.18 && l < 0.24) {
+            queueColorAttr(AD_FILL, 'fill', '#dce0e8');
+          }
+        }
+        const stroke = colorApi.parseColor(style.stroke);
+        if (stroke && stroke.a >= 0.4 && parseFloat(style.strokeWidth) > 0) {
+          const { s, l } = paletteApi.rgbToHsl(stroke);
+          if (s < 0.18 && l < 0.24) {
+            queueColorAttr(AD_STROKE, 'stroke', '#dce0e8');
+          }
+        }
+      }
     }
 
-    // Pass 2: batch all DOM mutations.
-    for (const el of staleRemove) el.removeAttribute(BG_ATTR);
-    for (const el of toTag) el.setAttribute(BG_ATTR, '1');
+    if (attrUpdates.length > 0 || attrRemovals.length > 0) {
+      writes.push({ el, attrUpdates, attrRemovals });
+    }
+  }
 
-    return toTag.length;
+  /**
+   * Rewrites accessible same-origin stylesheet :hover / :focus / :active rules into our mirror sheet
+   * so hovering light list items or buttons never flashes bright white.
+   */
+  function rewriteAccessibleStylesheets(doc) {
+    if (!doc.styleSheets) return false;
+    const interactivePseudoRe = /:(?:hover|focus|focus-visible|focus-within|active)\b/i;
+    const collected = [];
+
+    function walkRules(rules) {
+      if (!rules) return;
+      for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        if (!rule) continue;
+        if (rule.cssRules) {
+          walkRules(rule.cssRules);
+          continue;
+        }
+        if (!rule.selectorText || !rule.style || !interactivePseudoRe.test(rule.selectorText)) continue;
+        if (rule.selectorText.includes(ROOT_ATTR)) continue;
+
+        const decls = [];
+        const bgVal = rule.style.getPropertyValue('background-color');
+        if (bgVal && !bgVal.includes('var(')) {
+          const dark = paletteApi.transformBackground(colorApi.parseColor(bgVal), { isSmallInteractive: false });
+          if (dark) decls.push(`background-color:${dark} !important`);
+        }
+        const fgVal = rule.style.getPropertyValue('color');
+        if (fgVal && !fgVal.includes('var(')) {
+          const dark = paletteApi.transformText(colorApi.parseColor(fgVal), OBSIDIAN_BASE);
+          if (dark) decls.push(`color:${dark} !important`);
+        }
+        if (decls.length > 0) {
+          const scoped = rule.selectorText
+            .split(',')
+            .map((sel) => `html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) ${sel.trim()}`)
+            .join(',');
+          collected.push(`${scoped}{${decls.join(';')};}`);
+        }
+      }
+    }
+
+    let added = false;
+    for (let i = 0; i < doc.styleSheets.length; i++) {
+      const sheet = doc.styleSheets[i];
+      if (!sheet || processedSheets.has(sheet)) continue;
+      if (sheet.ownerNode && sheet.ownerNode.hasAttribute && sheet.ownerNode.hasAttribute('data-autodark-injected')) {
+        processedSheets.add(sheet);
+        continue;
+      }
+      try {
+        walkRules(sheet.cssRules);
+        processedSheets.add(sheet);
+        added = true;
+      } catch {
+        // Cross-origin stylesheet — computed DOM engine still handles all rendered states cleanly.
+        processedSheets.add(sheet);
+      }
+    }
+
+    if (collected.length > 0) {
+      sheetMirrorCss = sheetMirrorCss ? `${sheetMirrorCss}\n${collected.join('\n')}` : collected.join('\n');
+      rulesVersion++;
+      return true;
+    }
+    return added;
+  }
+
+  /**
+   * Two-pass read-then-write dynamic restyler across light DOM and open Shadow DOM.
+   * Temporarily disables AutoDark's root attribute so computed reads always see original colors
+   * when re-analyzing mutated elements.
+   */
+  function applyDynamicStyles(win, doc, extraElements = null) {
+    const html = doc.documentElement;
+    if (!html || html.getAttribute(ROOT_ATTR) !== 'on' || !doc.body) return 0;
+
+    rewriteAccessibleStylesheets(doc);
+
+    const writes = [];
+    const newRuleFlag = { changed: false };
+    const visitedShadow = new Set();
+
+    // Disable dynamic overrides synchronously while sampling raw colors on target nodes.
+    const hadFill = html.hasAttribute(FILL_ATTR);
+    html.removeAttribute(ROOT_ATTR);
+    if (hadFill) html.removeAttribute(FILL_ATTR);
+
+    try {
+      const elements = extraElements && extraElements.length > 0
+        ? extraElements.slice(0, MAX_EXTRA_ELEMENTS)
+        : [html, doc.body, ...doc.body.querySelectorAll('*')].slice(0, MAX_INITIAL_ELEMENTS);
+
+      for (let i = 0; i < elements.length; i++) {
+        const el = elements[i];
+        if (!el || el.nodeType !== 1) continue;
+        analyzeElement(el, win, writes, newRuleFlag);
+
+        if (el.shadowRoot && !visitedShadow.has(el.shadowRoot)) {
+          visitedShadow.add(el.shadowRoot);
+          shadowRoots.add(el.shadowRoot);
+          if (typeof el.shadowRoot.querySelectorAll === 'function') {
+            const inner = el.shadowRoot.querySelectorAll('*');
+            const limit = Math.min(inner.length, 300);
+            for (let j = 0; j < limit; j++) {
+              analyzeElement(inner[j], win, writes, newRuleFlag);
+            }
+          }
+        }
+      }
+    } finally {
+      html.setAttribute(ROOT_ATTR, 'on');
+      if (hadFill) html.setAttribute(FILL_ATTR, '1');
+    }
+
+    // Pass 2: batch all DOM attribute mutations.
+    for (const { el, attrUpdates, attrRemovals } of writes) {
+      for (const attr of attrRemovals) {
+        if (el.hasAttribute(attr)) el.removeAttribute(attr);
+      }
+      for (const [attr, token] of attrUpdates) {
+        if (el.getAttribute(attr) !== token) el.setAttribute(attr, token);
+      }
+    }
+
+    // Mirror body's darkened background onto transparent <html> so short pages have zero bottom seam.
+    if (!extraElements && doc.body.hasAttribute(AD_BG) && !html.hasAttribute(AD_BG)) {
+      html.setAttribute(AD_BG, doc.body.getAttribute(AD_BG));
+    }
+
+    if (newRuleFlag.changed) rulesVersion++;
+    flushDynamicStylesheet(doc, newRuleFlag.changed || visitedShadow.size > 0);
+    return writes.length;
   }
 
   /**
    * Detects small dark monochrome transparent <img> logos (e.g., black wordmarks/SVG logos)
-   * using an offscreen 32x32 canvas so they stay inverted (white-on-dark) instead of vanishing.
-   * Silently skips cross-origin tainted images.
+   * using an offscreen 32x32 canvas so they lift cleanly to crisp white on dark headers.
    */
   function isMonochromeDarkLogoPixels(rgba) {
     if (!rgba || rgba.length < 4) return false;
@@ -573,22 +727,19 @@
     }
 
     if (opaque < 12) return false;
-    const transparentRatio = transparent / totalPixels;
-    if (transparentRatio < 0.22) return false;
+    if ((transparent / totalPixels) < 0.22) return false;
     return (darkOpaque / opaque) >= 0.88 && (monoOpaque / opaque) >= 0.88;
   }
 
   function markMonochromeLogos(win, doc, extraImages = null) {
     const html = doc.documentElement;
-    if (!html || html.getAttribute(ROOT_ATTR) !== 'on') return 0;
-    if (!doc.body || typeof doc.createElement !== 'function') return 0;
+    if (!html || html.getAttribute(ROOT_ATTR) !== 'on' || !doc.body || typeof doc.createElement !== 'function') {
+      return 0;
+    }
 
-    const imgs = extraImages && extraImages.length > 0
-      ? extraImages
-      : doc.body.querySelectorAll('img');
+    const imgs = extraImages && extraImages.length > 0 ? extraImages : doc.body.querySelectorAll('img');
     const limit = Math.min(imgs.length, 60);
     let tagged = 0;
-
     let canvas = null;
     let ctx = null;
 
@@ -604,13 +755,19 @@
         continue;
       }
 
+      // Never invert a dark logo sitting inside an untouched light badge/card (e.g., white Technion++ pill!).
+      const parentBg = getEffectiveParentBg(img);
+      if (colorApi.luminance(parentBg) > 0.38) {
+        scannedLogoNodes.add(img);
+        continue;
+      }
+
       const rect = img.getBoundingClientRect();
       if (rect.width < 16 || rect.height < 12 || rect.width > 340 || rect.height > 140) {
         scannedLogoNodes.add(img);
         continue;
       }
 
-      // Focus on logo/icon candidates or PNG/SVG/WebP assets that commonly carry alpha channels.
       const srcLower = (img.currentSrc || img.getAttribute('src') || '').toLowerCase();
       if (/\.(?:jpe?g|jfif|bmp)(?:[?#]|$)/i.test(srcLower)) {
         scannedLogoNodes.add(img);
@@ -634,34 +791,27 @@
           tagged++;
         }
       } catch {
-        // Cross-origin image without CORS headers; keep standard counter-invert safely.
+        // Cross-origin image without CORS headers — leave native pixels safely.
       }
     }
-
     return tagged;
   }
 
   const api = {
     STYLE_ID,
+    DYNAMIC_STYLE_ID,
     ROOT_ATTR,
     FILL_ATTR,
-    BG_ATTR,
     MONO_LOGO_ATTR,
-    INVERT_AMOUNT,
     buildRootFilter,
-    buildMediaFilter,
     buildThemeCss,
-    buildShadowMediaCss,
     applyTheme,
     updateThemeCss,
     ensureStyleInHead,
     removeTheme,
     syncThemeColorMeta,
-    patchShadowDomMedia,
-    extractUrlTokens,
-    isRasterBackgroundUrl,
-    isNonRepeatingOrCover,
-    markRasterBackgrounds,
+    applyDynamicStyles,
+    rewriteAccessibleStylesheets,
     isMonochromeDarkLogoPixels,
     markMonochromeLogos,
   };

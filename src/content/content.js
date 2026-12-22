@@ -43,9 +43,8 @@
   let reprobeTimer = null;
   let settledTimer = null;
   let bgThrottleTimer = null;
-  let pendingBgElements = new Set();
+  let pendingDynamicElements = new Set();
   let pendingImgElements = new Set();
-  let pendingShadowHosts = new Set();
   let domReadyHooked = false;
   let loadHooked = false;
   let cachedVerdict = null;
@@ -136,35 +135,31 @@
       clearTimeout(bgThrottleTimer);
       bgThrottleTimer = null;
     }
-    pendingBgElements.clear();
+    pendingDynamicElements.clear();
     pendingImgElements.clear();
-    pendingShadowHosts.clear();
   }
 
   function flushAssetEnhancements() {
     bgThrottleTimer = null;
     if (!state.applied || !document.body) return;
 
-    const bgList = pendingBgElements.size > 0 ? Array.from(pendingBgElements) : null;
+    const elList = pendingDynamicElements.size > 0 ? Array.from(pendingDynamicElements) : null;
     const imgList = pendingImgElements.size > 0 ? Array.from(pendingImgElements) : null;
-    const shadowList = pendingShadowHosts.size > 0 ? Array.from(pendingShadowHosts) : null;
-    pendingBgElements.clear();
+    pendingDynamicElements.clear();
     pendingImgElements.clear();
-    pendingShadowHosts.clear();
 
-    themeApi.markRasterBackgrounds(window, document, bgList);
-    themeApi.markMonochromeLogos(window, document, imgList);
-    themeApi.patchShadowDomMedia(document, shadowList);
+    if (elList) themeApi.applyDynamicStyles(window, document, elList);
+    if (imgList) themeApi.markMonochromeLogos(window, document, imgList);
   }
 
-  function scheduleAssetFlush(delay = 220) {
+  function scheduleAssetFlush(delay = 180) {
     if (!state.applied || bgThrottleTimer) return;
     bgThrottleTimer = setTimeout(flushAssetEnhancements, delay);
   }
 
   function collectSubtreeCandidates(node) {
     if (!node || node.nodeType !== 1) return;
-    pendingBgElements.add(node);
+    pendingDynamicElements.add(node);
     if (node.tagName === 'IMG') {
       pendingImgElements.add(node);
       if (!node.complete) {
@@ -174,17 +169,14 @@
         }, { once: true });
       }
     }
-    if (node.shadowRoot) pendingShadowHosts.add(node);
 
     if (typeof node.querySelectorAll !== 'function') return;
-    const imgs = node.querySelectorAll('img');
-    for (let i = 0; i < Math.min(imgs.length, 30); i++) {
-      pendingImgElements.add(imgs[i]);
-    }
-    const boxes = node.querySelectorAll('[style*="background"], section, article, div, figure, a');
-    for (let i = 0; i < Math.min(boxes.length, 60); i++) {
-      pendingBgElements.add(boxes[i]);
-      if (boxes[i].shadowRoot) pendingShadowHosts.add(boxes[i]);
+    const descendants = node.querySelectorAll('*');
+    const limit = Math.min(descendants.length, 150);
+    for (let i = 0; i < limit; i++) {
+      const child = descendants[i];
+      pendingDynamicElements.add(child);
+      if (child.tagName === 'IMG') pendingImgElements.add(child);
     }
   }
 
@@ -198,10 +190,10 @@
             collectSubtreeCandidates(added);
           }
         } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
-          pendingBgElements.add(m.target);
+          pendingDynamicElements.add(m.target);
         }
       }
-      scheduleAssetFlush(240);
+      scheduleAssetFlush(180);
     });
     bgObserver.observe(document.body, {
       childList: true,
@@ -245,9 +237,8 @@
     state.applied = true;
     state.status = status;
     if (document.body) {
-      themeApi.markRasterBackgrounds(window, document);
+      themeApi.applyDynamicStyles(window, document);
       themeApi.markMonochromeLogos(window, document);
-      themeApi.patchShadowDomMedia(document);
       hookLateLogos();
       startBgObserver();
     }
