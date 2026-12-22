@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AutoDark — Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="page-head">
+      <div class="brand">
+        <img src="../../icons/icon-48.png" alt="" width="30" height="30" class="brand-icon">
+        <div>
+          <h1>AutoDark</h1>
+          <p class="subtitle">Manage exceptions, forced-dark sites, and default visual tuning.</p>
+        </div>
+      </div>
+      <label class="switch" title="Pause or resume AutoDark globally">
+        <input type="checkbox" id="global-toggle" aria-label="Enable AutoDark globally">
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+        <span class="switch-label" id="global-label">On</span>
+      </label>
+    </header>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Exceptions <span class="badge" id="exc-count">0</span></h2>
+          <p class="desc">Websites kept in their original light appearance. Supports wildcards like <code>*.example.com</code>.</p>
+        </div>
+      </div>
+
+      <form class="add-form" id="exc-form" novalidate>
+        <input type="text" id="exc-input" placeholder="example.com or *.docs.example.com" autocomplete="off" spellcheck="false">
+        <button type="submit" class="btn btn-primary">Add exception</button>
+      </form>
+      <p class="form-error" id="exc-error" role="alert" hidden></p>
+
+      <div class="filter-wrap" id="exc-filter-wrap" hidden>
+        <input type="search" id="exc-filter" placeholder="Filter exceptions…" autocomplete="off">
+      </div>
+
+      <ul class="domain-list" id="exc-list"></ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Forced dark <span class="badge" id="dark-count">0</span></h2>
+          <p class="desc">Websites always darkened immediately, skipping the automatic dark-mode probe.</p>
+        </div>
+      </div>
+
+      <form class="add-form" id="dark-form" novalidate>
+        <input type="text" id="dark-input" placeholder="example.com" autocomplete="off" spellcheck="false">
+        <button type="submit" class="btn">Add site</button>
+      </form>
+      <p class="form-error" id="dark-error" role="alert" hidden></p>
+
+      <ul class="domain-list" id="dark-list"></ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Display tuning</h2>
+          <p class="desc">Applied to all darkened sites in real time.</p>
+        </div>
+        <button type="button" class="btn btn-ghost" id="reset-tuning-btn">Reset defaults</button>
+      </div>
+
+      <div class="sliders">
+        <div class="slider-row">
+          <div class="slider-meta">
+            <label for="brightness-slider">Brightness</label>
+            <span class="mono-val" id="brightness-val">100%</span>
+          </div>
+          <input type="range" id="brightness-slider" min="80" max="115" step="1" value="100">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-meta">
+            <label for="contrast-slider">Contrast</label>
+            <span class="mono-val" id="contrast-val">100%</span>
+          </div>
+          <input type="range" id="contrast-slider" min="85" max="115" step="1" value="100">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-meta">
+            <label for="warmth-slider">Warmth</label>
+            <span class="mono-val" id="warmth-val">0%</span>
+          </div>
+          <input type="range" id="warmth-slider" min="0" max="40" step="1" value="0">
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Shortcuts &amp; backup</h2>
+          <p class="desc">Toggle the active site quickly with <kbd class="kbd">Alt+Shift+D</kbd>, or back up your rules as JSON.</p>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <button type="button" class="btn" id="shortcuts-btn">Configure shortcuts</button>
+        <button type="button" class="btn" id="export-btn">Export JSON</button>
+        <label class="btn file-btn">
+          Import JSON
+          <input type="file" id="import-input" accept="application/json,.json" hidden>
+        </label>
+      </div>
+    </section>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </main>
+
+  <script src="../core/settings.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

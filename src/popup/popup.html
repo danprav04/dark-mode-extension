@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AutoDark</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="../../icons/icon-32.png" alt="" width="20" height="20" class="brand-icon">
+        <span class="brand-name">AutoDark</span>
+      </div>
+      <label class="switch" title="Pause or resume AutoDark globally">
+        <input type="checkbox" id="global-toggle" aria-label="Enable AutoDark globally">
+        <span class="switch-track">
+          <span class="switch-thumb"></span>
+        </span>
+      </label>
+    </header>
+
+    <section class="card site-card" aria-label="Current website">
+      <div class="site-head">
+        <div class="site-identity">
+          <div class="site-host" id="site-host">Loading…</div>
+          <div class="site-rule" id="site-rule" hidden></div>
+        </div>
+        <span class="status-pill" id="status-pill" data-tone="muted">
+          <span class="status-dot"></span>
+          <span id="status-label">Checking</span>
+        </span>
+      </div>
+
+      <div class="probe-row" id="probe-row">
+        <div class="probe-metrics" id="probe-metrics">
+          <span class="probe-text">Analyzing page colors…</span>
+        </div>
+        <button type="button" class="icon-btn" id="reprobe-btn" title="Re-probe this page" aria-label="Re-probe this page">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            <path d="M13.5 2.75V5.5h-2.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <button type="button" class="exception-btn" id="exception-btn">
+        <span id="exception-label">Exclude this site</span>
+        <kbd class="kbd">Alt+Shift+D</kbd>
+      </button>
+
+      <div class="segmented" role="radiogroup" aria-label="Mode for this site" id="mode-group">
+        <button type="button" class="seg-btn" role="radio" data-mode="auto" aria-checked="true">Auto</button>
+        <button type="button" class="seg-btn" role="radio" data-mode="dark" aria-checked="false">Force dark</button>
+        <button type="button" class="seg-btn" role="radio" data-mode="light" aria-checked="false">Always light</button>
+      </div>
+    </section>
+
+    <section class="card tuning-card" aria-label="Display tuning">
+      <div class="section-head">
+        <span class="section-title">Display</span>
+        <button type="button" class="link-btn" id="reset-tuning-btn" disabled>Reset</button>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-meta">
+          <label for="brightness-slider">Brightness</label>
+          <span class="slider-val" id="brightness-val">100%</span>
+        </div>
+        <input type="range" id="brightness-slider" min="80" max="115" step="1" value="100">
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-meta">
+          <label for="contrast-slider">Contrast</label>
+          <span class="slider-val" id="contrast-val">100%</span>
+        </div>
+        <input type="range" id="contrast-slider" min="85" max="115" step="1" value="100">
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-meta">
+          <label for="warmth-slider">Warmth</label>
+          <span class="slider-val" id="warmth-val">0%</span>
+        </div>
+        <input type="range" id="warmth-slider" min="0" max="40" step="1" value="0">
+      </div>
+    </section>
+
+    <footer class="footer">
+      <button type="button" class="footer-btn" id="open-options-btn">
+        <span>Exceptions &amp; settings</span>
+        <span class="count-badge" id="exceptions-count">0</span>
+      </button>
+      <span class="feedback-msg" id="feedback-msg" aria-live="polite"></span>
+    </footer>
+  </div>
+
+  <script src="../core/settings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
