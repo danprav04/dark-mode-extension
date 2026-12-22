@@ -15,7 +15,8 @@
   if (!settingsApi || !probeApi || !themeApi) return;
 
   const UNSUPPORTED_MIME_RE =
-    /^(?:image|video|audio)\/|^application\/(?:pdf|xml|rss\+xml|atom\+xml)|^text\/xml/i;
+    /^(?:image|video|audio)\/|^application\/(?:xml|rss\+xml|atom\+xml)|^text\/xml/i;
+  const PDF_MIME_RE = /^application\/pdf$/i;
   const PROBE_CACHE_KEY = 'autodark:probeCache';
   const PROBE_CACHE_MAX = 200;
   const PROBE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -51,6 +52,10 @@
   let lastRootStyleSnap = '';
   let printing = false;
 
+  function isPdfDocument() {
+    return Boolean(document.contentType && PDF_MIME_RE.test(document.contentType));
+  }
+
   function isUnsupportedDocument() {
     if (document.contentType && UNSUPPORTED_MIME_RE.test(document.contentType)) {
       return true;
@@ -75,6 +80,7 @@
     return {
       host: state.host,
       isLocalFile: location.protocol === 'file:',
+      isPdf: isPdfDocument(),
       siteMode: state.siteMode,
       applied: state.applied,
       status: state.status,
@@ -270,6 +276,7 @@
   }
 
   function runProbe() {
+    if (isPdfDocument()) return state.probe;
     if (!document.documentElement || !document.body) return null;
     const verdict = probeApi.probeDocument(window, document);
     state.probe = verdict;
@@ -295,6 +302,27 @@
 
     if (state.siteMode === 'light') {
       disableTheme('excluded');
+      return;
+    }
+
+    // Built-in Chrome PDF viewer: outer wrapper body is dark gray, so skip HTML probing
+    // and apply the toolbar-safe backdrop-filter overlay directly.
+    if (isPdfDocument()) {
+      state.probe = {
+        isDark: false,
+        confidence: 'high',
+        score: -1,
+        reason: 'PDF document (backdrop overlay)',
+        bgHex: '#ffffff',
+        textHex: '#000000',
+        darkRatio: 0,
+        samples: 0,
+        isPdf: true,
+      };
+      themeApi.applyPdfTheme(document, state.settings);
+      state.applied = true;
+      state.status = state.siteMode === 'dark' ? 'forced-dark' : 'darkened';
+      notifyBackground();
       return;
     }
 
@@ -522,7 +550,8 @@
 
       if (onlyTuningChanged) {
         if (state.applied) {
-          themeApi.updateThemeCss(document, state.settings);
+          if (isPdfDocument()) themeApi.updatePdfTheme(document, state.settings);
+          else themeApi.updateThemeCss(document, state.settings);
         }
         return;
       }
@@ -557,7 +586,8 @@
             contrast: message.tuning.contrast,
             warmth: message.tuning.warmth,
           });
-          themeApi.updateThemeCss(document, previewSettings);
+          if (isPdfDocument()) themeApi.updatePdfTheme(document, previewSettings);
+          else themeApi.updateThemeCss(document, previewSettings);
         }
         sendResponse({ ok: true });
         return false;
@@ -609,7 +639,11 @@
       }
       cachedVerdict = cached;
       evaluate({ fromCache: true });
-      ensureDomReadyHooks();
+      if (!isPdfDocument()) {
+        ensureDomReadyHooks();
+      } else if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => evaluate(), { once: true });
+      }
     });
   }
 

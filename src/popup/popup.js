@@ -141,7 +141,7 @@
     if (tabState && tabState.status === 'unsupported') {
       const msg = document.createElement('span');
       msg.className = 'probe-text';
-      msg.textContent = 'Media, XML, and PDF tabs are left untouched.';
+      msg.textContent = 'Media and XML tabs are left untouched.';
       els.probeMetrics.appendChild(msg);
       return;
     }
@@ -149,7 +149,18 @@
     if (!canMessageTab) {
       const msg = document.createElement('span');
       msg.className = 'probe-text';
-      msg.textContent = 'Reload this tab to run the dark-mode probe.';
+      const isLocalPdf = isLocalFile && Boolean(activeTab && activeTab.url && /\.pdf(?:[?#]|$)/i.test(activeTab.url));
+      msg.textContent = isLocalPdf
+        ? 'Enable "Allow access to file URLs" in chrome://extensions.'
+        : 'Reload this tab to run the dark-mode probe.';
+      els.probeMetrics.appendChild(msg);
+      return;
+    }
+
+    if (tabState && tabState.isPdf) {
+      const msg = document.createElement('span');
+      msg.className = 'probe-text';
+      msg.textContent = 'Chrome PDF viewer · hue-preserving overlay';
       els.probeMetrics.appendChild(msg);
       return;
     }
@@ -204,7 +215,8 @@
     if (currentHost) {
       els.siteHost.textContent = currentHost;
     } else if (isLocalFile) {
-      els.siteHost.textContent = 'Local file';
+      const isLocalPdf = Boolean((tabState && tabState.isPdf) || (activeTab && activeTab.url && /\.pdf(?:[?#]|$)/i.test(activeTab.url)));
+      els.siteHost.textContent = isLocalPdf ? 'Local PDF' : 'Local file';
     } else {
       els.siteHost.textContent = 'Browser page';
     }
@@ -223,7 +235,8 @@
 
     renderProbeRow();
 
-    els.reprobeBtn.disabled = !canMessageTab || !settings.enabled || mode !== 'auto' || isUnsupportedTab;
+    const isPdfTab = Boolean(tabState && tabState.isPdf);
+    els.reprobeBtn.disabled = !canMessageTab || !settings.enabled || mode !== 'auto' || isUnsupportedTab || isPdfTab;
 
     els.exceptionBtn.disabled = !siteConfigurable;
     const isExcluded = mode === 'light';

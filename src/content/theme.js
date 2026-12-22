@@ -21,6 +21,10 @@
 
   const STYLE_ID = 'autodark-theme-style';
   const DYNAMIC_STYLE_ID = 'autodark-dynamic-rules';
+  const PDF_OVERLAY_ID = 'autodark-pdf-overlay';
+  const PDF_ROOT_ATTR = 'data-autodark-pdf';
+  const PDF_TOOLBAR_HEIGHT_PX = 56;
+  const PDF_INVERT_AMOUNT = 0.92;
   const ROOT_ATTR = 'data-autodark';
   const FILL_ATTR = 'data-autodark-fill';
   const MONO_LOGO_ATTR = 'data-autodark-mono-logo';
@@ -297,7 +301,85 @@
     shadowRoots.clear();
   }
 
+  function buildPdfFilter(settings = {}) {
+    const tuning = buildRootFilter(settings);
+    const base = `invert(${PDF_INVERT_AMOUNT}) hue-rotate(180deg)`;
+    return tuning !== 'none' ? `${base} ${tuning}` : base;
+  }
+
+  function buildPdfCss(settings = {}) {
+    const pdfFilter = buildPdfFilter(settings);
+    return `/* AutoDark PDF Viewer — preserves Chrome's native dark toolbar and hue relationships */
+@media screen {
+  html[${PDF_ROOT_ATTR}="on"]:not(:has(:fullscreen)) #${PDF_OVERLAY_ID} {
+    position: fixed !important;
+    inset: ${PDF_TOOLBAR_HEIGHT_PX}px 0 0 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    pointer-events: none !important;
+    z-index: 2147483647 !important;
+    backdrop-filter: ${pdfFilter} !important;
+  }
+}
+
+@media print {
+  #${PDF_OVERLAY_ID} {
+    display: none !important;
+  }
+}
+`;
+  }
+
+  function applyPdfTheme(doc, settings) {
+    const html = doc.documentElement;
+    if (!html) return false;
+
+    const style = ensureStyleEl(doc, STYLE_ID);
+    const css = buildPdfCss(settings);
+    if (style.textContent !== css) {
+      style.textContent = css;
+    }
+
+    let overlay = doc.getElementById(PDF_OVERLAY_ID);
+    const mount = doc.body || html;
+    if (!overlay) {
+      overlay = doc.createElement('div');
+      overlay.id = PDF_OVERLAY_ID;
+      overlay.setAttribute('data-autodark-injected', '1');
+      overlay.setAttribute('aria-hidden', 'true');
+      mount.appendChild(overlay);
+    } else if (doc.body && overlay.parentNode !== doc.body) {
+      doc.body.appendChild(overlay);
+    }
+
+    html.setAttribute(PDF_ROOT_ATTR, 'on');
+    return true;
+  }
+
+  function updatePdfTheme(doc, settings) {
+    const style = doc.getElementById(STYLE_ID);
+    if (!style) return;
+    const css = buildPdfCss(settings);
+    if (style.textContent !== css) {
+      style.textContent = css;
+    }
+  }
+
+  function removePdfTheme(doc) {
+    const html = doc.documentElement;
+    if (html) html.removeAttribute(PDF_ROOT_ATTR);
+
+    const overlay = doc.getElementById(PDF_OVERLAY_ID);
+    if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+
+    const style = doc.getElementById(STYLE_ID);
+    if (style && style.parentNode) style.parentNode.removeChild(style);
+  }
+
   function removeTheme(doc) {
+    removePdfTheme(doc);
     const html = doc.documentElement;
     if (html) {
       html.removeAttribute(ROOT_ATTR);
@@ -828,15 +910,23 @@
   const api = {
     STYLE_ID,
     DYNAMIC_STYLE_ID,
+    PDF_OVERLAY_ID,
+    PDF_ROOT_ATTR,
+    PDF_TOOLBAR_HEIGHT_PX,
     ROOT_ATTR,
     FILL_ATTR,
     MONO_LOGO_ATTR,
     buildRootFilter,
     buildThemeCss,
+    buildPdfFilter,
+    buildPdfCss,
     applyTheme,
+    applyPdfTheme,
     updateThemeCss,
+    updatePdfTheme,
     ensureStyleInHead,
     removeTheme,
+    removePdfTheme,
     syncThemeColorMeta,
     applyDynamicStyles,
     rewriteAccessibleStylesheets,
