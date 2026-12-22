@@ -6,12 +6,15 @@ const require = createRequire(import.meta.url);
 const settingsApi = require('../src/core/settings.js');
 
 describe('hostname normalization & validation', () => {
-  it('normalizes URLs, casing, trailing dots, ports, and leading www.', () => {
+  it('normalizes URLs, casing, trailing dots, ports, IDNs, and leading www.', () => {
     assert.equal(settingsApi.normalizeHostname('https://www.Example.COM/docs?a=1#top'), 'example.com');
     assert.equal(settingsApi.normalizeHostname('WWW.Wikipedia.org.'), 'wikipedia.org');
     assert.equal(settingsApi.normalizeHostname('localhost:3000/app'), 'localhost');
     assert.equal(settingsApi.normalizeHostname('www2.example.com'), 'www2.example.com');
     assert.equal(settingsApi.normalizeHostname('*.Docs.Example.com'), '*.docs.example.com');
+    assert.equal(settingsApi.normalizeHostname('www.com'), 'www.com');
+    assert.equal(settingsApi.normalizeHostname('münchen.de'), 'xn--mnchen-3ya.de');
+    assert.equal(settingsApi.normalizeHostname('[::1]:8080'), '[::1]');
   });
 
   it('extracts hosts only from supported http/https URLs', () => {
@@ -28,10 +31,24 @@ describe('hostname normalization & validation', () => {
     assert.equal(settingsApi.validatePattern('').ok, false);
     assert.equal(settingsApi.validatePattern('bad host name').ok, false);
     assert.equal(settingsApi.validatePattern('chrome://settings').ok, false);
+    assert.equal(settingsApi.validatePattern('*.https://example.com').ok, false);
+    assert.equal(settingsApi.validatePattern('example.com:abc').ok, false);
+    assert.equal(settingsApi.validatePattern('foo:bar:baz').ok, false);
+    assert.equal(settingsApi.validatePattern('foo]').ok, false);
     assert.deepEqual(settingsApi.validatePattern('https://www.reddit.com/r/js'), {
       ok: true,
       pattern: 'reddit.com',
     });
+  });
+
+  it('freezes DEFAULT_SETTINGS deeply and validates import JSON shapes', () => {
+    assert.equal(Object.isFrozen(settingsApi.DEFAULT_SETTINGS), true);
+    assert.equal(Object.isFrozen(settingsApi.DEFAULT_SETTINGS.exceptions), true);
+    assert.equal(Object.isFrozen(settingsApi.DEFAULT_SETTINGS.forceDark), true);
+    assert.equal(settingsApi.hasValidImportShape({}), false);
+    assert.equal(settingsApi.hasValidImportShape({ foo: 'bar' }), false);
+    assert.equal(settingsApi.hasValidImportShape([]), false);
+    assert.equal(settingsApi.hasValidImportShape({ exceptions: ['a.com'] }), true);
   });
 });
 

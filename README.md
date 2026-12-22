@@ -5,7 +5,14 @@ A lightweight, zero-dependency Chrome extension (Manifest V3) that probes every 
 ## Features
 
 - **Probe first, darken second:** Inspects real rendered viewport backgrounds (5×5 area-weighted grid), root/gradient colors, foreground text contrast, `color-scheme`, and theme attributes before touching a page. Natively dark websites are left completely untouched.
-- **Dark mode by default:** Light websites are automatically shifted to a soft obsidian palette (`#141414` background instead of harsh pure `#000`), while photos, videos, embedded video players, and large non-repeating raster CSS backgrounds are counter-inverted cleanly.
+- **Dark mode by default:** Light websites are automatically shifted to a soft obsidian palette (`#141414` background instead of harsh pure `#000`) with dark viewport scrollbars and calm indigo-tinted text selection. Photos, videos, embedded players/maps/CAPTCHAs, QR codes, and large non-repeating/cover raster CSS backgrounds are counter-inverted cleanly without shadow/highlight clipping.
+- **Zero-config background smarts:**
+  - **Flash reduction:** Caches medium/high-confidence verdicts locally (`chrome.storage.local`, bounded LRU) to darken returning light sites at `document_start`, then always re-verifies with the live probe.
+  - **Monochrome logo protection:** Detects small dark transparent `<img>` wordmarks/logos via offscreen canvas (CORS-safe) and keeps them inverted so they stay crisp on dark backgrounds.
+  - **Shadow DOM piercing:** Probes open Shadow DOM backgrounds/text and injects media counter-inversion styles across shadow roots.
+  - **Print & browser chrome polish:** Disables inversion cleanly in `@media print` / `beforeprint` and syncs/restores `<meta name="theme-color">` to match obsidian.
+  - **Dark-hero protection:** Recognizes landing pages with a tall dark hero above a much longer light `<main>`/`<article>` body.
+  - **SPA & bfcache awareness:** Re-evaluates across `popstate`, `hashchange`, Navigation API transitions, late stylesheets, and bfcache `pageshow`.
 - **One-click exceptions:** Exclude the current website directly from the popup or press **`Alt+Shift+D`** to toggle it instantly. Wildcard rules like `*.example.com` are supported on the settings page.
 - **Per-site mode override:** Switch any site between **Auto**, **Force dark**, and **Always light** (exception).
 - **Minimal display tuning:** Adjust **Brightness**, **Contrast**, and **Warmth** with real-time preview and synced persistence.

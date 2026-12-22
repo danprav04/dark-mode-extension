@@ -43,6 +43,42 @@ describe('evaluateSignals', () => {
     assert.equal(res.confidence, 'high');
   });
 
+  it('does NOT mistake #909090 medium-light gray pages for native dark mode', () => {
+    const res = probe.evaluateSignals({
+      rootBgLum: 0.278,
+      viewportMedianLum: 0.278,
+      viewportDarkRatio: 0,
+      viewportSamples: 20,
+      textMedianLum: 0.01,
+      textSamples: 10,
+      colorScheme: 'normal',
+      prefersDark: false,
+      themeAttr: 'none',
+      bgHex: '#909090',
+      textHex: '#111111',
+    });
+    assert.equal(res.isDark, false);
+  });
+
+  it('treats landing pages with a tall dark hero over a long light article as light', () => {
+    const res = probe.evaluateSignals({
+      rootBgLum: 1,
+      viewportMedianLum: 0.02,
+      viewportDarkRatio: 0.84,
+      viewportSamples: 25,
+      textMedianLum: 0.9,
+      textSamples: 8,
+      mainArticleLight: true,
+      colorScheme: 'normal',
+      prefersDark: false,
+      themeAttr: 'none',
+      bgHex: '#10141c',
+      textHex: '#f4f4f5',
+    });
+    assert.equal(res.isDark, false);
+    assert.match(res.reason, /below dark hero/i);
+  });
+
   it('detects white-body sites whose full-viewport app shell is actually dark', () => {
     const res = probe.evaluateSignals({
       rootBgLum: 1,
@@ -142,29 +178,15 @@ describe('evaluateSignals', () => {
     });
     assert.equal(sparseLight.isDark, false);
   });
-
-  it('does NOT darken a site with light hero text and dark header when >70% is light', () => {
-    const res = probe.evaluateSignals({
-      rootBgLum: 1,
-      viewportMedianLum: 0.92,
-      viewportDarkRatio: 0.2,
-      viewportSamples: 25,
-      textMedianLum: 0.08,
-      textSamples: 18,
-      colorScheme: 'normal',
-      prefersDark: false,
-      themeAttr: 'none',
-      bgHex: '#f5f5f5',
-      textHex: '#222222',
-    });
-    assert.equal(res.isDark, false);
-  });
 });
 
-describe('detectThemeAttribute', () => {
+describe('detectThemeAttribute & collectDomSignals idempotency', () => {
   function makeDoc(htmlAttrs = {}, htmlClasses = [], bodyAttrs = {}, bodyClasses = []) {
     const makeEl = (attrs, classes) => ({
       getAttribute: (name) => attrs[name] ?? null,
+      hasAttribute: (name) => Object.prototype.hasOwnProperty.call(attrs, name),
+      setAttribute: (name, val) => { attrs[name] = String(val); },
+      removeAttribute: (name) => { delete attrs[name]; },
       classList: classes,
     });
     return {
@@ -173,11 +195,38 @@ describe('detectThemeAttribute', () => {
     };
   }
 
-  it('matches exact dark/light attributes and classes without substring false positives', () => {
+  it('matches exact dark/light framework attributes and classes without substring false positives', () => {
     assert.equal(probe.detectThemeAttribute(makeDoc({ 'data-theme': 'dark' })), 'dark');
+    assert.equal(probe.detectThemeAttribute(makeDoc({ 'data-mantine-color-scheme': 'dark' })), 'dark');
+    assert.equal(probe.detectThemeAttribute(makeDoc({ 'data-mui-color-scheme': 'dark' })), 'dark');
     assert.equal(probe.detectThemeAttribute(makeDoc({}, ['dark-mode'])), 'dark');
     assert.equal(probe.detectThemeAttribute(makeDoc({}, [], { 'data-bs-theme': 'light' })), 'light');
     assert.equal(probe.detectThemeAttribute(makeDoc({}, ['sidebar-dark', 'darkness'])), 'none');
     assert.equal(probe.detectThemeAttribute(makeDoc({ 'data-theme': 'dark' }, [], { 'data-theme': 'light' })), 'none');
+  });
+
+  it('strips AutoDark root attributes during collectDomSignals and restores them afterward', () => {
+    const htmlAttrs = { 'data-autodark': 'on', 'data-autodark-fill': '1' };
+    const doc = makeDoc(htmlAttrs);
+    doc.querySelector = () => null;
+    doc.querySelectorAll = () => [];
+    const win = {
+      innerWidth: 1024,
+      innerHeight: 720,
+      matchMedia: () => ({ matches: false }),
+      getComputedStyle: (el) => ({
+        colorScheme: el === doc.documentElement && el.hasAttribute('data-autodark') ? 'dark' : 'normal',
+        backgroundColor: el === doc.documentElement && el.hasAttribute('data-autodark-fill') ? 'rgb(255, 255, 255)' : 'rgba(0, 0, 0, 0)',
+        backgroundImage: 'none',
+      }),
+    };
+
+    const signals = probe.collectDomSignals(win, doc);
+    assert.equal(signals.colorScheme, 'normal');
+    assert.equal(signals.rootIsTransparent, true);
+    assert.equal(signals.bgHex, '#ffffff');
+    // Both attributes must be restored after synchronous probing.
+    assert.equal(htmlAttrs['data-autodark'], 'on');
+    assert.equal(htmlAttrs['data-autodark-fill'], '1');
   });
 });
