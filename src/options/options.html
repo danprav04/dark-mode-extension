@@ -101,7 +101,7 @@
       <div class="card-head">
         <div>
           <h2>Shortcuts &amp; backup</h2>
-          <p class="desc">Toggle the active site quickly with <kbd class="kbd">Alt+Shift+D</kbd>, or back up your rules as JSON.</p>
+          <p class="desc">Toggle the active site quickly with <kbd class="kbd" id="shortcut-kbd">Alt+Shift+D</kbd>, or back up your rules as JSON.</p>
         </div>
       </div>
 
@@ -110,7 +110,7 @@
         <button type="button" class="btn" id="export-btn">Export JSON</button>
         <label class="btn file-btn">
           Import JSON
-          <input type="file" id="import-input" accept="application/json,.json" hidden>
+          <input type="file" id="import-input" class="sr-only" accept="application/json,.json">
         </label>
       </div>
     </section>

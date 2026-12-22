@@ -17,6 +17,7 @@
     reprobeBtn: document.getElementById('reprobe-btn'),
     exceptionBtn: document.getElementById('exception-btn'),
     exceptionLabel: document.getElementById('exception-label'),
+    exceptionKbd: document.querySelector('#exception-btn .kbd'),
     modeButtons: Array.from(document.querySelectorAll('#mode-group .seg-btn')),
     brightnessSlider: document.getElementById('brightness-slider'),
     brightnessVal: document.getElementById('brightness-val'),
@@ -37,6 +38,8 @@
   let settings = settingsApi.sanitizeSettings(settingsApi.DEFAULT_SETTINGS);
   let tabState = null;
   let feedbackTimer = null;
+  let refreshTimer = null;
+  let previewRafId = null;
 
   function showFeedback(text) {
     if (feedbackTimer) clearTimeout(feedbackTimer);
@@ -51,6 +54,9 @@
   function storageGet() {
     return new Promise((resolve) => {
       chrome.storage.sync.get(settingsApi.DEFAULT_SETTINGS, (raw) => {
+        if (chrome.runtime.lastError) {
+          return resolve(settingsApi.sanitizeSettings(settingsApi.DEFAULT_SETTINGS));
+        }
         resolve(settingsApi.sanitizeSettings(raw));
       });
     });
@@ -58,9 +64,15 @@
 
   function storageSet(next) {
     const clean = settingsApi.sanitizeSettings(next);
-    settings = clean;
     return new Promise((resolve) => {
-      chrome.storage.sync.set(clean, () => resolve(clean));
+      chrome.storage.sync.set(clean, () => {
+        if (chrome.runtime.lastError) {
+          showFeedback('Save failed (storage full?)');
+          return resolve({ ok: false, settings });
+        }
+        settings = clean;
+        resolve({ ok: true, settings: clean });
+      });
     });
   }
 
@@ -80,6 +92,9 @@
     if (!currentHost && !isLocalFile) {
       return { label: 'Unavailable', tone: 'muted' };
     }
+    if (tabState && tabState.status === 'unsupported') {
+      return { label: 'Unsupported', tone: 'muted' };
+    }
     const mode = settingsApi.getSiteMode(settings, currentHost);
     if (mode === 'light') {
       return { label: 'Excluded', tone: 'amber' };
@@ -92,9 +107,6 @@
     }
     if (tabState && tabState.status === 'darkened') {
       return { label: 'Darkened', tone: 'indigo' };
-    }
-    if (tabState && tabState.status === 'unsupported') {
-      return { label: 'Unsupported', tone: 'muted' };
     }
     if (!canMessageTab) {
       return { label: 'Reload tab', tone: 'muted' };
@@ -129,7 +141,7 @@
     if (tabState && tabState.status === 'unsupported') {
       const msg = document.createElement('span');
       msg.className = 'probe-text';
-      msg.textContent = 'Media and PDF tabs are left untouched.';
+      msg.textContent = 'Media, XML, and PDF tabs are left untouched.';
       els.probeMetrics.appendChild(msg);
       return;
     }
@@ -176,10 +188,18 @@
     els.globalToggle.checked = settings.enabled;
     els.exceptionsCount.textContent = String(settings.exceptions.length);
 
-    const siteConfigurable = Boolean(currentHost);
+    const isUnsupportedTab = Boolean(tabState && tabState.status === 'unsupported');
+    const siteConfigurable = Boolean(currentHost) && !isUnsupportedTab;
     const mode = settingsApi.getSiteMode(settings, currentHost);
-    const matchedExc = currentHost ? settingsApi.findMatchingPattern(currentHost, settings.exceptions) : null;
-    const matchedDark = currentHost ? settingsApi.findMatchingPattern(currentHost, settings.forceDark) : null;
+
+    // Only surface the wildcard rule that actually governs the current effective mode.
+    const activeMatchedPattern = currentHost
+      ? (mode === 'light'
+          ? settingsApi.findMatchingPattern(currentHost, settings.exceptions)
+          : mode === 'dark'
+            ? settingsApi.findMatchingPattern(currentHost, settings.forceDark)
+            : null)
+      : null;
 
     if (currentHost) {
       els.siteHost.textContent = currentHost;
@@ -189,13 +209,9 @@
       els.siteHost.textContent = 'Browser page';
     }
 
-    const matchedWildcard =
-      (matchedExc && matchedExc.startsWith('*.') && matchedExc) ||
-      (matchedDark && matchedDark.startsWith('*.') && matchedDark) ||
-      null;
-    if (matchedWildcard) {
+    if (activeMatchedPattern && activeMatchedPattern.startsWith('*.')) {
       els.siteRule.hidden = false;
-      els.siteRule.textContent = `via rule ${matchedWildcard}`;
+      els.siteRule.textContent = `via rule ${activeMatchedPattern}`;
     } else {
       els.siteRule.hidden = true;
       els.siteRule.textContent = '';
@@ -207,7 +223,7 @@
 
     renderProbeRow();
 
-    els.reprobeBtn.disabled = !canMessageTab || !settings.enabled || mode !== 'auto';
+    els.reprobeBtn.disabled = !canMessageTab || !settings.enabled || mode !== 'auto' || isUnsupportedTab;
 
     els.exceptionBtn.disabled = !siteConfigurable;
     const isExcluded = mode === 'light';
@@ -215,7 +231,7 @@
     if (!siteConfigurable) {
       els.exceptionLabel.textContent = 'Exclude unavailable here';
     } else if (isExcluded) {
-      els.exceptionLabel.textContent = `Remove ${matchedExc || currentHost} exception`;
+      els.exceptionLabel.textContent = `Remove ${activeMatchedPattern || currentHost} exception`;
     } else {
       els.exceptionLabel.textContent = `Exclude ${currentHost}`;
     }
@@ -253,18 +269,26 @@
   }
 
   function scheduleRefreshAfterWrite() {
-    setTimeout(() => refreshTabState({ reprobe: false }), 120);
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      refreshTabState({ reprobe: false });
+    }, 120);
   }
 
   function sendLivePreview() {
     if (!activeTab || typeof activeTab.id !== 'number' || !canMessageTab) return;
-    sendTabMessage(activeTab.id, {
-      type: 'autodark:previewTuning',
-      tuning: {
-        brightness: Number(els.brightnessSlider.value),
-        contrast: Number(els.contrastSlider.value),
-        warmth: Number(els.warmthSlider.value),
-      },
+    if (previewRafId !== null) return;
+    previewRafId = requestAnimationFrame(() => {
+      previewRafId = null;
+      sendTabMessage(activeTab.id, {
+        type: 'autodark:previewTuning',
+        tuning: {
+          brightness: Number(els.brightnessSlider.value),
+          contrast: Number(els.contrastSlider.value),
+          warmth: Number(els.warmthSlider.value),
+        },
+      });
     });
   }
 
@@ -275,26 +299,53 @@
       contrast: Number(els.contrastSlider.value),
       warmth: Number(els.warmthSlider.value),
     };
-    await storageSet(next);
-    render();
+    const res = await storageSet(next);
+    if (!res.ok) render();
+    else render();
+  }
+
+  function syncShortcutLabel() {
+    if (!chrome.commands || typeof chrome.commands.getAll !== 'function' || !els.exceptionKbd) return;
+    chrome.commands.getAll((commands) => {
+      if (chrome.runtime.lastError || !Array.isArray(commands)) return;
+      const cmd = commands.find((c) => c.name === 'toggle-site-exception');
+      if (cmd && cmd.shortcut) {
+        els.exceptionKbd.hidden = false;
+        els.exceptionKbd.textContent = cmd.shortcut;
+      } else if (cmd) {
+        els.exceptionKbd.hidden = true;
+      }
+    });
   }
 
   function bindEvents() {
     els.globalToggle.addEventListener('change', async () => {
       const enabled = els.globalToggle.checked;
+      const prev = settings;
       settings = { ...settings, enabled };
       render();
-      await storageSet(settings);
+      const res = await storageSet(settings);
+      if (!res.ok) {
+        settings = prev;
+        render();
+        return;
+      }
       showFeedback(enabled ? 'Resumed' : 'Paused');
       scheduleRefreshAfterWrite();
     });
 
     els.exceptionBtn.addEventListener('click', async () => {
       if (!currentHost) return;
+      const prev = settings;
       const wasExcluded = settingsApi.getSiteMode(settings, currentHost) === 'light';
       settings = settingsApi.toggleSiteException(settings, currentHost);
       render();
-      await storageSet(settings);
+      const res = await storageSet(settings);
+      if (!res.ok) {
+        settings = prev;
+        render();
+        return;
+      }
       showFeedback(wasExcluded ? 'Exception removed' : 'Added to exceptions');
       scheduleRefreshAfterWrite();
     });
@@ -302,10 +353,16 @@
     for (const btn of els.modeButtons) {
       btn.addEventListener('click', async () => {
         if (!currentHost) return;
+        const prev = settings;
         const targetMode = btn.dataset.mode;
         settings = settingsApi.setSiteMode(settings, currentHost, targetMode);
         render();
-        await storageSet(settings);
+        const res = await storageSet(settings);
+        if (!res.ok) {
+          settings = prev;
+          render();
+          return;
+        }
         const labelMap = { auto: 'Auto mode', dark: 'Forced dark', light: 'Always light' };
         showFeedback(labelMap[targetMode] || 'Saved');
         scheduleRefreshAfterWrite();
@@ -332,6 +389,7 @@
     }
 
     els.resetTuningBtn.addEventListener('click', async () => {
+      const prev = settings;
       settings = {
         ...settings,
         brightness: settingsApi.DEFAULT_SETTINGS.brightness,
@@ -339,7 +397,12 @@
         warmth: settingsApi.DEFAULT_SETTINGS.warmth,
       };
       render();
-      await storageSet(settings);
+      const res = await storageSet(settings);
+      if (!res.ok) {
+        settings = prev;
+        render();
+        return;
+      }
       showFeedback('Display reset');
     });
 
@@ -348,10 +411,22 @@
         chrome.runtime.openOptionsPage();
       }
     });
+
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'sync') return;
+      const merged = { ...settings };
+      for (const [key, change] of Object.entries(changes)) {
+        merged[key] = change.newValue;
+      }
+      settings = settingsApi.sanitizeSettings(merged);
+      render();
+      scheduleRefreshAfterWrite();
+    });
   }
 
   async function init() {
     bindEvents();
+    syncShortcutLabel();
     settings = await storageGet();
 
     const tabs = await new Promise((resolve) => {

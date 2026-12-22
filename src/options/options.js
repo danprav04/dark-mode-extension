@@ -29,6 +29,7 @@
     warmthSlider: document.getElementById('warmth-slider'),
     warmthVal: document.getElementById('warmth-val'),
     resetTuningBtn: document.getElementById('reset-tuning-btn'),
+    shortcutKbd: document.getElementById('shortcut-kbd'),
     shortcutsBtn: document.getElementById('shortcuts-btn'),
     exportBtn: document.getElementById('export-btn'),
     importInput: document.getElementById('import-input'),
@@ -44,12 +45,15 @@
     els.toast.hidden = false;
     toastTimer = setTimeout(() => {
       els.toast.hidden = true;
-    }, 2200);
+    }, 2400);
   }
 
   function storageGet() {
     return new Promise((resolve) => {
       chrome.storage.sync.get(settingsApi.DEFAULT_SETTINGS, (raw) => {
+        if (chrome.runtime.lastError) {
+          return resolve(settingsApi.sanitizeSettings(settingsApi.DEFAULT_SETTINGS));
+        }
         resolve(settingsApi.sanitizeSettings(raw));
       });
     });
@@ -57,9 +61,15 @@
 
   function storageSet(next) {
     const clean = settingsApi.sanitizeSettings(next);
-    settings = clean;
     return new Promise((resolve) => {
-      chrome.storage.sync.set(clean, () => resolve(clean));
+      chrome.storage.sync.set(clean, () => {
+        if (chrome.runtime.lastError) {
+          showToast('Could not save — sync storage quota may be full');
+          return resolve({ ok: false, settings });
+        }
+        settings = clean;
+        resolve({ ok: true, settings: clean });
+      });
     });
   }
 
@@ -108,9 +118,10 @@
     els.globalToggle.checked = settings.enabled;
     els.globalLabel.textContent = settings.enabled ? 'On' : 'Paused';
 
-    els.excCount.textContent = String(settings.exceptions.length);
-    els.excFilterWrap.hidden = settings.exceptions.length < 5;
     const query = (els.excFilter.value || '').trim().toLowerCase();
+    els.excCount.textContent = String(settings.exceptions.length);
+    // Keep filter box visible whenever a filter query is active so users can always clear it.
+    els.excFilterWrap.hidden = settings.exceptions.length < 5 && !query;
     const filteredExc = query
       ? settings.exceptions.filter((d) => d.includes(query))
       : settings.exceptions;
@@ -120,12 +131,12 @@
       filteredExc,
       query ? `No exceptions match "${query}".` : 'No exceptions yet. Sites are auto-probed and darkened if light.',
       async (domain) => {
-        await storageSet({
+        const res = await storageSet({
           ...settings,
           exceptions: settings.exceptions.filter((d) => d !== domain),
         });
         render();
-        showToast(`Removed ${domain}`);
+        if (res.ok) showToast(`Removed ${domain}`);
       },
     );
 
@@ -135,12 +146,12 @@
       settings.forceDark,
       'No forced-dark sites yet.',
       async (domain) => {
-        await storageSet({
+        const res = await storageSet({
           ...settings,
           forceDark: settings.forceDark.filter((d) => d !== domain),
         });
         render();
-        showToast(`Removed ${domain}`);
+        if (res.ok) showToast(`Removed ${domain}`);
       },
     );
 
@@ -166,22 +177,35 @@
       return;
     }
 
-    setError(errorEl, '');
-    inputEl.value = '';
-    await storageSet({
+    const res = await storageSet({
       ...settings,
       [targetKey]: [...settings[targetKey], pattern],
       [oppositeKey]: settings[oppositeKey].filter((p) => p !== pattern),
     });
+    if (!res.ok) return;
+
+    setError(errorEl, '');
+    inputEl.value = '';
     render();
     showToast(`Added ${pattern}`);
   }
 
+  function syncShortcutDisplay() {
+    if (!chrome.commands || typeof chrome.commands.getAll !== 'function' || !els.shortcutKbd) return;
+    chrome.commands.getAll((commands) => {
+      if (chrome.runtime.lastError || !Array.isArray(commands)) return;
+      const cmd = commands.find((c) => c.name === 'toggle-site-exception');
+      if (cmd) {
+        els.shortcutKbd.textContent = cmd.shortcut || 'Unassigned';
+      }
+    });
+  }
+
   function bindEvents() {
     els.globalToggle.addEventListener('change', async () => {
-      await storageSet({ ...settings, enabled: els.globalToggle.checked });
+      const res = await storageSet({ ...settings, enabled: els.globalToggle.checked });
       render();
-      showToast(settings.enabled ? 'AutoDark resumed' : 'AutoDark paused');
+      if (res.ok) showToast(settings.enabled ? 'AutoDark resumed' : 'AutoDark paused');
     });
 
     els.excForm.addEventListener('submit', (e) => {
@@ -206,25 +230,25 @@
         valEl.textContent = `${slider.value}%`;
       });
       slider.addEventListener('change', async () => {
-        await storageSet({
+        const res = await storageSet({
           ...settings,
           brightness: Number(els.brightnessSlider.value),
           contrast: Number(els.contrastSlider.value),
           warmth: Number(els.warmthSlider.value),
         });
-        showToast('Display settings saved');
+        if (res.ok) showToast('Display settings saved');
       });
     }
 
     els.resetTuningBtn.addEventListener('click', async () => {
-      await storageSet({
+      const res = await storageSet({
         ...settings,
         brightness: settingsApi.DEFAULT_SETTINGS.brightness,
         contrast: settingsApi.DEFAULT_SETTINGS.contrast,
         warmth: settingsApi.DEFAULT_SETTINGS.warmth,
       });
       render();
-      showToast('Display defaults restored');
+      if (res.ok) showToast('Display defaults restored');
     });
 
     els.shortcutsBtn.addEventListener('click', () => {
@@ -241,7 +265,7 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast('Exported autodark-settings.json');
     });
 
@@ -252,14 +276,14 @@
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw new Error('Invalid JSON structure');
+        if (!settingsApi.hasValidImportShape(parsed)) {
+          throw new Error('Invalid settings schema');
         }
-        await storageSet({ ...settingsApi.DEFAULT_SETTINGS, ...parsed });
+        const res = await storageSet({ ...settingsApi.DEFAULT_SETTINGS, ...parsed });
         render();
-        showToast('Settings imported');
+        if (res.ok) showToast('Settings imported');
       } catch {
-        showToast('Could not import — invalid JSON file');
+        showToast('Could not import — invalid AutoDark JSON');
       }
     });
 
@@ -276,6 +300,7 @@
 
   async function init() {
     bindEvents();
+    syncShortcutDisplay();
     settings = await storageGet();
     render();
   }
