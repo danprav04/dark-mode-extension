@@ -41,10 +41,13 @@
   const AD_STROKE = 'data-ad-stroke';
   const AD_BF = 'data-ad-bf';
   const AD_AF = 'data-ad-af';
+  const AD_BFC = 'data-ad-bfc';
+  const AD_AFC = 'data-ad-afc';
+  const AD_PH = 'data-ad-ph';
 
   const ALL_AD_ATTRS = [
     AD_BG, AD_FG, AD_BI, AD_BD, AD_BDT, AD_BDR, AD_BDB, AD_BDL,
-    AD_OL, AD_FILL, AD_STROKE, AD_BF, AD_AF, MONO_LOGO_ATTR,
+    AD_OL, AD_FILL, AD_STROKE, AD_BF, AD_AF, AD_BFC, AD_AFC, AD_PH, MONO_LOGO_ATTR,
   ];
 
   const SKIP_TAGS = new Set([
@@ -131,6 +134,12 @@
   /* Lift dark monochrome transparent logos so they stay crisp on dark headers. */
   html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) img[${MONO_LOGO_ATTR}="1"] {
     filter: invert(0.92) brightness(1.06) !important;
+  }
+
+  /* Ensure input/textarea placeholders remain clearly legible on darkened fields. */
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, textarea)[${AD_PH}="1"]::placeholder {
+    color: #939ba8 !important;
+    opacity: 1 !important;
   }
 }
 
@@ -401,6 +410,7 @@
     if (style.display === 'none') return;
 
     const isSvgChild = tag === 'PATH' || tag === 'CIRCLE' || tag === 'RECT' || tag === 'POLYGON' || tag === 'LINE' || tag === 'POLYLINE' || tag === 'ELLIPSE';
+    const isSvgRoot = tag === 'SVG';
     const isMedia = MEDIA_TAGS.has(tag);
 
     const parentBg = getEffectiveParentBg(el);
@@ -423,7 +433,7 @@
       }
     }
 
-    if (!isMedia && !isSvgChild) {
+    if (!isMedia && !isSvgChild && !isSvgRoot) {
       const rect = el.getBoundingClientRect();
       const isSmallInteractive = hasSmallAccentHint(el, rect);
 
@@ -489,6 +499,13 @@
         attrRemovals.push(AD_FG);
       }
 
+      // Readable ::placeholder on darkened <input> / <textarea> elements.
+      if ((tag === 'INPUT' || tag === 'TEXTAREA') && !preservedBrightSet.has(el) && colorApi.luminance(elBg) < 0.38) {
+        attrUpdates.push([AD_PH, '1']);
+      } else if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        attrRemovals.push(AD_PH);
+      }
+
       // Borders (only check sides with visible width & style)
       const bwT = parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== 'none';
       const bwR = parseFloat(style.borderRightWidth) > 0 && style.borderRightStyle !== 'none';
@@ -524,34 +541,45 @@
         attrRemovals.push(AD_OL);
       }
 
-      // Pseudo-elements ::before / ::after backgrounds & text (when rendered with content)
-      for (const [pseudo, attr] of [['::before', AD_BF], ['::after', AD_AF]]) {
+      // Pseudo-elements ::before / ::after backgrounds & icon/glyph colors (e.g. FontAwesome kebab/chevrons)
+      for (const [pseudo, bgAttr, fgAttr] of [['::before', AD_BF, AD_BFC], ['::after', AD_AF, AD_AFC]]) {
         const ps = win.getComputedStyle(el, pseudo);
         if (ps && ps.content && ps.content !== 'none' && ps.content !== 'normal') {
           const pBg = colorApi.parseColor(ps.backgroundColor);
           const darkPBg = pBg && pBg.a >= 0.1 ? paletteApi.transformBackground(pBg, { isSmallInteractive: true }) : null;
-          if (darkPBg) queueColorAttr(attr, 'background-color', darkPBg, pseudo);
-          else attrRemovals.push(attr);
+          if (darkPBg) queueColorAttr(bgAttr, 'background-color', darkPBg, pseudo);
+          else attrRemovals.push(bgAttr);
+
+          const effectivePseudoBg = darkPBg
+            ? colorApi.composite(colorApi.parseColor(darkPBg), elBg)
+            : (pBg && pBg.a >= 0.1 ? colorApi.composite(pBg, elBg) : elBg);
+          const pFg = colorApi.parseColor(ps.color);
+          const darkPFg = pFg && !preservedBrightSet.has(el) ? paletteApi.transformText(pFg, effectivePseudoBg) : null;
+          if (darkPFg) queueColorAttr(fgAttr, 'color', darkPFg, pseudo);
+          else attrRemovals.push(fgAttr);
         } else {
-          attrRemovals.push(attr);
+          attrRemovals.push(bgAttr, fgAttr);
         }
       }
-    } else if (isSvgChild && !preservedBrightSet.has(el.parentElement) && !isInsideQrCode(el)) {
-      // Lift monochrome dark inline SVG icon paths sitting over darkened surfaces.
-      const parentIsDark = colorApi.luminance(parentBg) < 0.25;
+    } else if ((isSvgChild || isSvgRoot) && !preservedBrightSet.has(el.parentElement) && !isInsideQrCode(el)) {
+      effectiveBgMap.set(el, parentBg);
+      // Lift monochrome dark/gray inline SVG icon paths (e.g. #111, #3c4043, #495057, #6c757d) on darkened surfaces.
+      const parentIsDark = colorApi.luminance(parentBg) < 0.35;
       if (parentIsDark) {
         const fill = colorApi.parseColor(style.fill);
-        if (fill && fill.a >= 0.4) {
+        if (fill && fill.a >= 0.25) {
           const { s, l } = paletteApi.rgbToHsl(fill);
-          if (s < 0.18 && l < 0.24) {
-            queueColorAttr(AD_FILL, 'fill', '#dce0e8');
+          if (s < 0.22 && l < 0.56) {
+            const lifted = paletteApi.transformText(fill, parentBg) || '#d4d8e0';
+            queueColorAttr(AD_FILL, 'fill', lifted);
           }
         }
         const stroke = colorApi.parseColor(style.stroke);
-        if (stroke && stroke.a >= 0.4 && parseFloat(style.strokeWidth) > 0) {
+        if (stroke && stroke.a >= 0.25 && parseFloat(style.strokeWidth) > 0) {
           const { s, l } = paletteApi.rgbToHsl(stroke);
-          if (s < 0.18 && l < 0.24) {
-            queueColorAttr(AD_STROKE, 'stroke', '#dce0e8');
+          if (s < 0.22 && l < 0.56) {
+            const lifted = paletteApi.transformText(stroke, parentBg) || '#d4d8e0';
+            queueColorAttr(AD_STROKE, 'stroke', lifted);
           }
         }
       }

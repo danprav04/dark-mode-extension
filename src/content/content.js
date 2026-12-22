@@ -143,13 +143,20 @@
     bgThrottleTimer = null;
     if (!state.applied || !document.body) return;
 
-    const elList = pendingDynamicElements.size > 0 ? Array.from(pendingDynamicElements) : null;
+    const batchLimit = 500;
+    const allPending = Array.from(pendingDynamicElements);
+    const elList = allPending.length > 0 ? allPending.slice(0, batchLimit) : null;
+    pendingDynamicElements = new Set(allPending.slice(batchLimit));
+
     const imgList = pendingImgElements.size > 0 ? Array.from(pendingImgElements) : null;
-    pendingDynamicElements.clear();
     pendingImgElements.clear();
 
     if (elList) themeApi.applyDynamicStyles(window, document, elList);
     if (imgList) themeApi.markMonochromeLogos(window, document, imgList);
+
+    if (pendingDynamicElements.size > 0) {
+      scheduleAssetFlush(60);
+    }
   }
 
   function scheduleAssetFlush(delay = 180) {
@@ -172,7 +179,7 @@
 
     if (typeof node.querySelectorAll !== 'function') return;
     const descendants = node.querySelectorAll('*');
-    const limit = Math.min(descendants.length, 150);
+    const limit = Math.min(descendants.length, 450);
     for (let i = 0; i < limit; i++) {
       const child = descendants[i];
       pendingDynamicElements.add(child);

@@ -169,13 +169,19 @@
 
     const targetS = isColored ? clamp(s * 0.88, 0.45, 0.82) : Math.min(0.08, s * 0.5);
     const targetH = isColored ? h : 220;
+    // Lift very faint translucent dark text/icons (e.g. rgba(0,0,0,0.35)) so they stay legible on obsidian.
+    const targetA = a < 0.72 && colorApi.luminance(color) < 0.4 ? Math.max(a, 0.72) : a;
 
-    let candidate = hslToRgb(targetH, targetS, targetL, a);
-    // Guarantee WCAG AA contrast >= 4.5:1 (stepping up lightness cleanly when needed).
+    let candidate = hslToRgb(targetH, targetS, targetL, targetA);
+    // Guarantee WCAG AA contrast >= 4.5:1 against effective background (alpha-composited when translucent).
     let guard = 0;
-    while (contrastRatio(candidate, effectiveBg) < 4.6 && targetL < 0.95 && guard < 8) {
+    while (
+      contrastRatio(colorApi.composite(candidate, effectiveBg), effectiveBg) < 4.6 &&
+      targetL < 0.95 &&
+      guard < 8
+    ) {
       targetL = Math.min(0.96, targetL + 0.05);
-      candidate = hslToRgb(targetH, targetS, targetL, a);
+      candidate = hslToRgb(targetH, targetS, targetL, targetA);
       guard++;
     }
     return formatColor(candidate);

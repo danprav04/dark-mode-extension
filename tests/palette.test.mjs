@@ -50,6 +50,13 @@ describe('dynamic HSL palette transformations', () => {
     assert.equal(palette.transformText(color.parseColor('#ffffff'), color.parseColor('#155724')), null);
     // Dark text on preserved yellow badge stays dark!
     assert.equal(palette.transformText(color.parseColor('#111111'), color.parseColor('#ffd43b')), null);
+
+    // Faint translucent dark text/icons (e.g. rgba(0,0,0,0.35)) lift cleanly with WCAG AA composited contrast.
+    const faint = palette.transformText(color.parseColor('rgba(0, 0, 0, 0.35)'), obsidian);
+    assert.ok(faint);
+    const faintParsed = color.parseColor(faint);
+    assert.ok(faintParsed.a >= 0.72, `Expected lifted alpha, got ${faint}`);
+    assert.ok(palette.contrastRatio(color.composite(faintParsed, obsidian), obsidian) >= 4.5);
   });
 
   it('transforms light and pure-black borders while keeping colored borders vibrant', () => {
