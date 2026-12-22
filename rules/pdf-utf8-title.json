@@ -1,0 +1,32 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "content-disposition",
+          "operation": "remove"
+        }
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https?://[^?#]*/[^/?#]*%[89a-f][0-9a-f][^/?#]*\\.pdf([?#].*)?$",
+      "resourceTypes": [
+        "main_frame"
+      ],
+      "responseHeaders": [
+        {
+          "header": "content-disposition",
+          "values": [
+            "*inline*"
+          ],
+          "excludedValues": [
+            "*filename\\*=*"
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -69,5 +70,26 @@ describe('dynamic theme engine CSS builder', () => {
     assert.match(svgMarkup, /slope="-0\.84" intercept="0\.92"/);
     assert.match(svgMarkup, /type="hueRotate" values="180"/);
     assert.match(svgMarkup, /<feMerge>/);
+  });
+
+  it('configures DNR rule safely to strip broken inline UTF-8 PDF Content-Disposition headers', () => {
+    const rules = JSON.parse(fs.readFileSync(new URL('../rules/pdf-utf8-title.json', import.meta.url), 'utf8'));
+    assert.equal(rules.length, 1);
+    const rule = rules[0];
+    assert.equal(rule.action.type, 'modifyHeaders');
+    assert.deepEqual(rule.action.responseHeaders, [{ header: 'content-disposition', operation: 'remove' }]);
+    assert.deepEqual(rule.condition.resourceTypes, ['main_frame']);
+    assert.deepEqual(rule.condition.responseHeaders, [{
+      header: 'content-disposition',
+      values: ['*inline*'],
+      excludedValues: ['*filename\\*=*'],
+    }]);
+
+    const re = new RegExp(rule.condition.regexFilter, 'i');
+    const hebrewUrl = 'https://moodle26.technion.ac.il/pluginfile.php/215517/mod_assign/introattachment/0/' + encodeURIComponent('גיליון3.pdf');
+    assert.equal(re.test(hebrewUrl), true);
+    assert.equal(re.test(hebrewUrl + '?v=2'), true);
+    assert.equal(re.test('https://arxiv.org/pdf/2401.12345.pdf'), false);
+    assert.equal(re.test('https://example.com/' + encodeURIComponent('שלום.html')), false);
   });
 });
