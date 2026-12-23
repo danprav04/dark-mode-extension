@@ -41,6 +41,7 @@
   let observedBody = false;
   let headObserver = null;
   let bgObserver = null;
+  const shadowObservers = new Map();
   let reprobeTimer = null;
   let settledTimer = null;
   let bgThrottleTimer = null;
@@ -137,6 +138,10 @@
       bgObserver.disconnect();
       bgObserver = null;
     }
+    for (const obs of shadowObservers.values()) {
+      obs.disconnect();
+    }
+    shadowObservers.clear();
     if (bgThrottleTimer) {
       clearTimeout(bgThrottleTimer);
       bgThrottleTimer = null;
@@ -193,9 +198,8 @@
     }
   }
 
-  function startBgObserver() {
-    if (bgObserver || !document.body || typeof MutationObserver === 'undefined') return;
-    bgObserver = new MutationObserver((mutations) => {
+  function observeRootMutations(rootNode) {
+    const observer = new MutationObserver((mutations) => {
       if (!state.applied) return;
       for (const m of mutations) {
         if (m.type === 'childList') {
@@ -210,12 +214,23 @@
       }
       scheduleAssetFlush(120);
     });
-    bgObserver.observe(document.body, {
+    observer.observe(rootNode, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ['style', 'class', 'hidden'],
     });
+    return observer;
+  }
+
+  function observeShadowRoot(sr) {
+    if (!sr || shadowObservers.has(sr) || typeof MutationObserver === 'undefined') return;
+    shadowObservers.set(sr, observeRootMutations(sr));
+  }
+
+  function startBgObserver() {
+    if (bgObserver || !document.body || typeof MutationObserver === 'undefined') return;
+    bgObserver = observeRootMutations(document.body);
   }
 
   function hookLateLogos() {
@@ -248,6 +263,7 @@
 
   function enableTheme(status, { fillRootBg = false } = {}) {
     if (!document.documentElement) return;
+    themeApi.setShadowRootListener(observeShadowRoot);
     themeApi.applyTheme(document, state.settings, { fillRootBg });
     state.applied = true;
     state.status = status;

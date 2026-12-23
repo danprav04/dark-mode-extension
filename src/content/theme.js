@@ -79,6 +79,7 @@
   const effectiveBgMap = new WeakMap();
   const preservedBrightSet = new WeakSet();
   const processedSheets = new WeakSet();
+  let onShadowRootDiscovered = null;
 
   let dynamicRulesCss = '';
   let sheetMirrorCss = '';
@@ -128,7 +129,7 @@
     color: #e4e7ed;
   }
 
-  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, textarea, select) {
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, textarea, select, button) {
     color-scheme: dark;
   }
 
@@ -197,6 +198,8 @@
       if (shadowRule) parts.push(shadowRule);
     }
     parts.push(
+      `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea, select, button){color-scheme:dark;}`,
+      `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea)[${AD_PH}="1"]::placeholder{color:#939ba8 !important;opacity:1 !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) img[${MONO_LOGO_ATTR}="1"]{filter:invert(0.92) brightness(1.06) !important;}`,
     );
     return `@media screen {\n${parts.join('\n')}\n}\n`;
@@ -539,11 +542,23 @@
     return false;
   }
 
+  function getParentOrHost(el) {
+    if (!el) return null;
+    if (el.parentElement) return el.parentElement;
+    if (typeof el.getRootNode === 'function') {
+      const rootNode = el.getRootNode();
+      if (rootNode && rootNode.host) return rootNode.host;
+    }
+    return null;
+  }
+
   function getEffectiveParentBg(el) {
-    let curr = el.parentElement;
-    while (curr) {
+    let curr = getParentOrHost(el);
+    let steps = 0;
+    while (curr && steps < 40) {
       if (effectiveBgMap.has(curr)) return effectiveBgMap.get(curr);
-      curr = curr.parentElement;
+      curr = getParentOrHost(curr);
+      steps++;
     }
     return OBSIDIAN_BASE;
   }
@@ -563,8 +578,9 @@
     const isSvgRoot = tag === 'SVG';
     const isMedia = MEDIA_TAGS.has(tag);
 
+    const parentEl = getParentOrHost(el);
     const parentBg = getEffectiveParentBg(el);
-    const parentWasPreservedBright = Boolean(el.parentElement && preservedBrightSet.has(el.parentElement));
+    const parentWasPreservedBright = Boolean(parentEl && preservedBrightSet.has(parentEl));
     let elBg = parentBg;
     let hasPhotoBg = false;
 
@@ -720,7 +736,7 @@
           attrRemovals.push(bgAttr, fgAttr);
         }
       }
-    } else if ((isSvgChild || isSvgRoot) && !preservedBrightSet.has(el.parentElement) && !isInsideQrCode(el)) {
+    } else if ((isSvgChild || isSvgRoot) && !parentWasPreservedBright && !isInsideQrCode(el)) {
       effectiveBgMap.set(el, parentBg);
       // Lift monochrome dark/gray inline SVG icon paths (e.g. #111, #3c4043, #495057, #6c757d) on darkened surfaces.
       const parentIsDark = colorApi.luminance(parentBg) < 0.35;
@@ -822,6 +838,27 @@
    * Temporarily disables AutoDark's root attribute so computed reads always see original colors
    * when re-analyzing mutated elements.
    */
+  function visitShadowTree(sr, depth, win, writes, newRuleFlag, visitedShadow) {
+    if (!sr || depth > 8 || visitedShadow.has(sr)) return;
+    visitedShadow.add(sr);
+    const isNewRoot = !shadowRoots.has(sr);
+    shadowRoots.add(sr);
+    if (isNewRoot && typeof onShadowRootDiscovered === 'function') {
+      onShadowRootDiscovered(sr);
+    }
+    if (typeof sr.querySelectorAll !== 'function') return;
+
+    const inner = sr.querySelectorAll('*');
+    const limit = Math.min(inner.length, 600);
+    for (let j = 0; j < limit; j++) {
+      const child = inner[j];
+      analyzeElement(child, win, writes, newRuleFlag);
+      if (child.shadowRoot) {
+        visitShadowTree(child.shadowRoot, depth + 1, win, writes, newRuleFlag, visitedShadow);
+      }
+    }
+  }
+
   function applyDynamicStyles(win, doc, extraElements = null, onRemaining = null) {
     const html = doc.documentElement;
     if (!html || html.getAttribute(ROOT_ATTR) !== 'on' || !doc.body) return 0;
@@ -855,16 +892,8 @@
         if (!el || el.nodeType !== 1) continue;
         analyzeElement(el, win, writes, newRuleFlag);
 
-        if (el.shadowRoot && !visitedShadow.has(el.shadowRoot)) {
-          visitedShadow.add(el.shadowRoot);
-          shadowRoots.add(el.shadowRoot);
-          if (typeof el.shadowRoot.querySelectorAll === 'function') {
-            const inner = el.shadowRoot.querySelectorAll('*');
-            const limit = Math.min(inner.length, 600);
-            for (let j = 0; j < limit; j++) {
-              analyzeElement(inner[j], win, writes, newRuleFlag);
-            }
-          }
+        if (el.shadowRoot) {
+          visitShadowTree(el.shadowRoot, 1, win, writes, newRuleFlag, visitedShadow);
         }
       }
     } finally {
@@ -995,6 +1024,10 @@
     return tagged;
   }
 
+  function setShadowRootListener(fn) {
+    onShadowRootDiscovered = typeof fn === 'function' ? fn : null;
+  }
+
   const api = {
     STYLE_ID,
     DYNAMIC_STYLE_ID,
@@ -1023,6 +1056,7 @@
     rewriteAccessibleStylesheets,
     isMonochromeDarkLogoPixels,
     markMonochromeLogos,
+    setShadowRootListener,
   };
 
   root.AutoDarkTheme = api;
