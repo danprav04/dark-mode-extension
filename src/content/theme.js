@@ -54,11 +54,20 @@
   const AD_AF = 'data-ad-af';
   const AD_BFC = 'data-ad-bfc';
   const AD_AFC = 'data-ad-afc';
+  const AD_BF_BI = 'data-ad-bf-bi';
+  const AD_AF_BI = 'data-ad-af-bi';
+  const AD_BF_BS = 'data-ad-bf-bs';
+  const AD_AF_BS = 'data-ad-af-bs';
   const AD_PH = 'data-ad-ph';
+
+  // Boost dynamic rule specificity by (3,0,0) so #id rules with !important (e.g. #gb, #yDmH0d)
+  // cannot pin light surfaces behind AutoDark's darkened text and icons.
+  const HIGH_SPEC = ':not(#_autodark_1):not(#_autodark_2):not(#_autodark_3)';
 
   const ALL_AD_ATTRS = [
     AD_BG, AD_FG, AD_BI, AD_BD, AD_BDT, AD_BDR, AD_BDB, AD_BDL,
-    AD_OL, AD_BS, AD_FILL, AD_STROKE, AD_BF, AD_AF, AD_BFC, AD_AFC, AD_PH, MONO_LOGO_ATTR,
+    AD_OL, AD_BS, AD_FILL, AD_STROKE, AD_BF, AD_AF, AD_BFC, AD_AFC,
+    AD_BF_BI, AD_AF_BI, AD_BF_BS, AD_AF_BS, AD_PH, MONO_LOGO_ATTR,
   ];
 
   const SKIP_TAGS = new Set([
@@ -79,6 +88,7 @@
   const effectiveBgMap = new WeakMap();
   const preservedBrightSet = new WeakSet();
   const processedSheets = new WeakSet();
+  const inlineOverrides = new Map();
   let onShadowRootDiscovered = null;
 
   let dynamicRulesCss = '';
@@ -150,7 +160,7 @@
   }
 
   /* Ensure input/textarea placeholders remain clearly legible on darkened fields. */
-  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, textarea)[${AD_PH}="1"]::placeholder {
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) :is(input, textarea)[${AD_PH}="1"]${HIGH_SPEC}::placeholder {
     color: #939ba8 !important;
     opacity: 1 !important;
   }
@@ -174,8 +184,8 @@
     if (ruleRegistry.has(key)) return false;
     const rootSel = `html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))`;
     const selector = attr === AD_BG
-      ? `${rootSel}[${attr}="${token}"]${pseudo},${rootSel} [${attr}="${token}"]${pseudo}`
-      : `${rootSel} [${attr}="${token}"]${pseudo}`;
+      ? `${rootSel}[${attr}="${token}"]${HIGH_SPEC}${pseudo},${rootSel} [${attr}="${token}"]${HIGH_SPEC}${pseudo}`
+      : `${rootSel} [${attr}="${token}"]${HIGH_SPEC}${pseudo}`;
     ruleRegistry.set(key, `${selector}{${property}:${value} !important;}`);
     return true;
   }
@@ -199,8 +209,8 @@
     }
     parts.push(
       `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea, select, button){color-scheme:dark;}`,
-      `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea)[${AD_PH}="1"]::placeholder{color:#939ba8 !important;opacity:1 !important;}`,
-      `:host-context(html[${ROOT_ATTR}="on"]) img[${MONO_LOGO_ATTR}="1"]{filter:invert(0.92) brightness(1.06) !important;}`,
+      `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea)[${AD_PH}="1"]${HIGH_SPEC}::placeholder{color:#939ba8 !important;opacity:1 !important;}`,
+      `:host-context(html[${ROOT_ATTR}="on"]) img[${MONO_LOGO_ATTR}="1"]${HIGH_SPEC}{filter:invert(0.92) brightness(1.06) !important;}`,
     );
     return `@media screen {\n${parts.join('\n')}\n}\n`;
   }
@@ -449,6 +459,39 @@
     }
   }
 
+  function restoreInlineOverride(el, prop = null) {
+    const saved = inlineOverrides.get(el);
+    if (!saved) return;
+    if (prop !== null) {
+      const entry = saved.get(prop);
+      if (!entry) return;
+      try {
+        if (entry.value) el.style.setProperty(prop, entry.value, entry.priority);
+        else el.style.removeProperty(prop);
+      } catch {
+        // Detached or read-only style node.
+      }
+      saved.delete(prop);
+      if (saved.size === 0) inlineOverrides.delete(el);
+      return;
+    }
+    for (const [p, entry] of saved.entries()) {
+      try {
+        if (entry.value) el.style.setProperty(p, entry.value, entry.priority);
+        else el.style.removeProperty(p);
+      } catch {
+        // Detached or read-only style node.
+      }
+    }
+    inlineOverrides.delete(el);
+  }
+
+  function clearAllInlineOverrides() {
+    for (const el of Array.from(inlineOverrides.keys())) {
+      restoreInlineOverride(el);
+    }
+  }
+
   function removeTheme(doc) {
     removePdfTheme(doc);
     const html = doc.documentElement;
@@ -461,6 +504,8 @@
       const style = doc.getElementById(id);
       if (style && style.parentNode) style.parentNode.removeChild(style);
     }
+
+    clearAllInlineOverrides();
 
     if (typeof doc.querySelectorAll === 'function') {
       for (const attr of ALL_AD_ATTRS) {
@@ -586,6 +631,8 @@
 
     const attrUpdates = [];
     const attrRemovals = [];
+    const inlineUpdates = [];
+    const inlineRemovals = [];
 
     function queueColorAttr(attr, property, darkValue, pseudo = '') {
       if (darkValue) {
@@ -594,8 +641,18 @@
           newRuleFlag.changed = true;
         }
         attrUpdates.push([attr, token]);
+        // Only touch inline style when the element itself declares inline !important,
+        // which beats even high-specificity stylesheet !important rules.
+        if (!pseudo && el.style && el.style.getPropertyPriority(property) === 'important') {
+          inlineUpdates.push([property, darkValue]);
+        } else if (!pseudo && inlineOverrides.get(el)?.has(property)) {
+          inlineRemovals.push(property);
+        }
       } else {
         attrRemovals.push(attr);
+        if (!pseudo && inlineOverrides.get(el)?.has(property)) {
+          inlineRemovals.push(property);
+        }
       }
     }
 
@@ -624,13 +681,13 @@
         if (parentWasPreservedBright) preservedBrightSet.add(el);
       }
 
-      // Background gradient (keep url() photos untouched)
+      // Background gradient (keep raster url() photos untouched; allow gradients layered with SVG icons)
       const bgImg = style.backgroundImage;
       if (bgImg && bgImg !== 'none') {
         if (isRasterUrlBg(bgImg) && (!parsedBg || parsedBg.a < 0.5)) {
           hasPhotoBg = true;
           attrRemovals.push(AD_BI);
-        } else if (bgImg.includes('gradient(') && !bgImg.includes('url(')) {
+        } else if (bgImg.includes('gradient(') && !isRasterUrlBg(bgImg)) {
           const darkGrad = paletteApi.transformGradient(bgImg);
           if (darkGrad) {
             queueColorAttr(AD_BI, 'background-image', darkGrad);
@@ -716,24 +773,44 @@
         attrRemovals.push(AD_BS);
       }
 
-      // Pseudo-elements ::before / ::after backgrounds & icon/glyph colors (e.g. FontAwesome kebab/chevrons)
-      for (const [pseudo, bgAttr, fgAttr] of [['::before', AD_BF, AD_BFC], ['::after', AD_AF, AD_AFC]]) {
+      // Pseudo-elements ::before / ::after backgrounds, gradients, box-shadows & icon/glyph colors
+      for (const [pseudo, bgAttr, fgAttr, biAttr, bsAttr] of [
+        ['::before', AD_BF, AD_BFC, AD_BF_BI, AD_BF_BS],
+        ['::after', AD_AF, AD_AFC, AD_AF_BI, AD_AF_BS],
+      ]) {
         const ps = win.getComputedStyle(el, pseudo);
         if (ps && ps.content && ps.content !== 'none' && ps.content !== 'normal') {
           const pBg = colorApi.parseColor(ps.backgroundColor);
-          const darkPBg = pBg && pBg.a >= 0.1 ? paletteApi.transformBackground(pBg, { isSmallInteractive: true }) : null;
+          const darkPBg = pBg && pBg.a >= 0.05 ? paletteApi.transformBackground(pBg, { isSmallInteractive: true }) : null;
           if (darkPBg) queueColorAttr(bgAttr, 'background-color', darkPBg, pseudo);
           else attrRemovals.push(bgAttr);
 
-          const effectivePseudoBg = darkPBg
+          let effectivePseudoBg = darkPBg
             ? colorApi.composite(colorApi.parseColor(darkPBg), elBg)
-            : (pBg && pBg.a >= 0.1 ? colorApi.composite(pBg, elBg) : elBg);
+            : (pBg && pBg.a >= 0.05 ? colorApi.composite(pBg, elBg) : elBg);
+
+          const pBi = ps.backgroundImage;
+          const darkPBi = pBi && pBi !== 'none' && pBi.includes('gradient(') && !isRasterUrlBg(pBi)
+            ? paletteApi.transformGradient(pBi)
+            : null;
+          if (darkPBi) {
+            queueColorAttr(biAttr, 'background-image', darkPBi, pseudo);
+            const avg = colorApi.averageColors(colorApi.extractGradientColors(darkPBi));
+            if (avg && avg.a >= 0.25) effectivePseudoBg = colorApi.composite(avg, effectivePseudoBg);
+          } else {
+            attrRemovals.push(biAttr);
+          }
+
+          const pBs = ps.boxShadow && ps.boxShadow !== 'none' ? paletteApi.transformBoxShadow(ps.boxShadow) : null;
+          if (pBs) queueColorAttr(bsAttr, 'box-shadow', pBs, pseudo);
+          else attrRemovals.push(bsAttr);
+
           const pFg = colorApi.parseColor(ps.color);
           const darkPFg = pFg && !preservedBrightSet.has(el) ? paletteApi.transformText(pFg, effectivePseudoBg) : null;
           if (darkPFg) queueColorAttr(fgAttr, 'color', darkPFg, pseudo);
           else attrRemovals.push(fgAttr);
         } else {
-          attrRemovals.push(bgAttr, fgAttr);
+          attrRemovals.push(bgAttr, fgAttr, biAttr, bsAttr);
         }
       }
     } else if ((isSvgChild || isSvgRoot) && !parentWasPreservedBright && !isInsideQrCode(el)) {
@@ -760,8 +837,8 @@
       }
     }
 
-    if (attrUpdates.length > 0 || attrRemovals.length > 0) {
-      writes.push({ el, attrUpdates, attrRemovals });
+    if (attrUpdates.length > 0 || attrRemovals.length > 0 || inlineUpdates.length > 0 || inlineRemovals.length > 0) {
+      writes.push({ el, attrUpdates, attrRemovals, inlineUpdates, inlineRemovals });
     }
   }
 
@@ -800,7 +877,7 @@
         if (decls.length > 0) {
           const scoped = rule.selectorText
             .split(',')
-            .map((sel) => `html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) ${sel.trim()}`)
+            .map((sel) => `html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) ${sel.trim()}${HIGH_SPEC}`)
             .join(',');
           collected.push(`${scoped}{${decls.join(';')};}`);
         }
@@ -870,8 +947,10 @@
     const visitedShadow = new Set();
     let remaining = null;
 
-    // Disable dynamic overrides synchronously while sampling raw colors on target nodes.
+    // Disable dynamic overrides (and temporarily revert our inline !important overrides)
+    // synchronously while sampling raw colors on target nodes.
     const hadFill = html.hasAttribute(FILL_ATTR);
+    const tempRestored = [];
     html.removeAttribute(ROOT_ATTR);
     if (hadFill) html.removeAttribute(FILL_ATTR);
 
@@ -887,6 +966,18 @@
         }
       }
 
+      if (inlineOverrides.size > 0) {
+        for (const [el, saved] of inlineOverrides.entries()) {
+          const snapshot = [];
+          for (const [prop, entry] of saved.entries()) {
+            snapshot.push([prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+            if (entry.value) el.style.setProperty(prop, entry.value, entry.priority);
+            else el.style.removeProperty(prop);
+          }
+          tempRestored.push([el, snapshot]);
+        }
+      }
+
       for (let i = 0; i < elements.length; i++) {
         const el = elements[i];
         if (!el || el.nodeType !== 1) continue;
@@ -897,17 +988,46 @@
         }
       }
     } finally {
+      for (const [el, snapshot] of tempRestored) {
+        for (const [prop, value, priority] of snapshot) {
+          try {
+            if (value) el.style.setProperty(prop, value, priority);
+            else el.style.removeProperty(prop);
+          } catch {
+            // Detached or read-only style node.
+          }
+        }
+      }
       html.setAttribute(ROOT_ATTR, 'on');
       if (hadFill) html.setAttribute(FILL_ATTR, '1');
     }
 
-    // Pass 2: batch all DOM attribute mutations.
-    for (const { el, attrUpdates, attrRemovals } of writes) {
+    // Pass 2: batch all DOM attribute and inline !important override mutations.
+    for (const { el, attrUpdates, attrRemovals, inlineUpdates, inlineRemovals } of writes) {
       for (const attr of attrRemovals) {
         if (el.hasAttribute(attr)) el.removeAttribute(attr);
       }
       for (const [attr, token] of attrUpdates) {
         if (el.getAttribute(attr) !== token) el.setAttribute(attr, token);
+      }
+      for (const prop of inlineRemovals) {
+        restoreInlineOverride(el, prop);
+      }
+      for (const [prop, darkValue] of inlineUpdates) {
+        let saved = inlineOverrides.get(el);
+        if (!saved) {
+          saved = new Map();
+          inlineOverrides.set(el, saved);
+        }
+        if (!saved.has(prop)) {
+          saved.set(prop, {
+            value: el.style.getPropertyValue(prop),
+            priority: el.style.getPropertyPriority(prop),
+          });
+        }
+        if (el.style.getPropertyValue(prop) !== darkValue || el.style.getPropertyPriority(prop) !== 'important') {
+          el.style.setProperty(prop, darkValue, 'important');
+        }
       }
     }
 

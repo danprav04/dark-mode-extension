@@ -31,7 +31,7 @@ describe('dynamic theme engine CSS builder', () => {
     assert.match(css, /background-color:\s*#131519;/);
     assert.match(css, /::selection/);
     assert.match(css, /data-autodark-mono-logo="1"/);
-    assert.match(css, /data-ad-ph="1"\]::placeholder/);
+    assert.match(css, /data-ad-ph="1"\](?::not\(#[^)]+\))*::placeholder/);
   });
 
   it('identifies monochrome dark transparent logos and ignores colorful or opaque images', () => {
