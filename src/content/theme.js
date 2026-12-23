@@ -33,6 +33,7 @@
   const PDF_MARGIN_DARK_HEX = '#28292a';
   const ROOT_ATTR = 'data-autodark';
   const FILL_ATTR = 'data-autodark-fill';
+  const FREEZE_ATTR = 'data-autodark-freeze';
   const MONO_LOGO_ATTR = 'data-autodark-mono-logo';
   const SHADOW_STYLE_ATTR = 'data-autodark-shadow';
   const META_CREATED_ATTR = 'data-autodark-meta';
@@ -165,6 +166,14 @@
     opacity: 1 !important;
   }
 
+  /* Freeze CSS transitions while AutoDark samples or restores styles so pages never strobe or sample mid-transition colors. */
+  html[${FREEZE_ATTR}="1"]${HIGH_SPEC},
+  html[${FREEZE_ATTR}="1"] *${HIGH_SPEC},
+  html[${FREEZE_ATTR}="1"] *${HIGH_SPEC}::before,
+  html[${FREEZE_ATTR}="1"] *${HIGH_SPEC}::after {
+    transition: none !important;
+  }
+
   /* Darken custom light scrollbars (e.g. Google Admin sidebars using ::-webkit-scrollbar). */
   html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)),
   html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) * {
@@ -242,6 +251,7 @@
       `:host-context(html[${ROOT_ATTR}="on"]) *{scrollbar-color:#3f4552 #14161b !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) *${HIGH_SPEC}::-webkit-scrollbar-track{background-color:#14161b !important;box-shadow:none !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) *${HIGH_SPEC}::-webkit-scrollbar-thumb{background-color:#3f4552 !important;border-color:#14161b !important;}`,
+      `:host-context(html[${FREEZE_ATTR}="1"]) *${HIGH_SPEC},:host-context(html[${FREEZE_ATTR}="1"]) *${HIGH_SPEC}::before,:host-context(html[${FREEZE_ATTR}="1"]) *${HIGH_SPEC}::after{transition:none !important;}`,
     );
     return `@media screen {\n${parts.join('\n')}\n}\n`;
   }
@@ -529,6 +539,7 @@
     if (html) {
       html.removeAttribute(ROOT_ATTR);
       html.removeAttribute(FILL_ATTR);
+      html.removeAttribute(FREEZE_ATTR);
     }
 
     for (const id of [STYLE_ID, DYNAMIC_STYLE_ID]) {
@@ -978,13 +989,16 @@
     const visitedShadow = new Set();
     let remaining = null;
 
-    // Disable dynamic overrides (and temporarily revert our inline !important overrides)
-    // synchronously while sampling raw colors on target nodes.
+    // Freeze CSS transitions and disable dynamic overrides (plus our inline !important overrides)
+    // synchronously while sampling raw colors so elements never strobe or sample mid-transition gray.
     const hadFill = html.hasAttribute(FILL_ATTR);
+    const hadFreeze = html.hasAttribute(FREEZE_ATTR);
     const tempRestored = [];
+    if (!hadFreeze) html.setAttribute(FREEZE_ATTR, '1');
     html.removeAttribute(ROOT_ATTR);
     if (hadFill) html.removeAttribute(FILL_ATTR);
 
+    let pass1Failed = false;
     try {
       let elements;
       if (extraElements && extraElements.length > 0) {
@@ -1018,6 +1032,9 @@
           visitShadowTree(el.shadowRoot, 1, win, writes, newRuleFlag, visitedShadow);
         }
       }
+    } catch (err) {
+      pass1Failed = true;
+      throw err;
     } finally {
       for (const [el, snapshot] of tempRestored) {
         for (const [prop, value, priority] of snapshot) {
@@ -1031,9 +1048,10 @@
       }
       html.setAttribute(ROOT_ATTR, 'on');
       if (hadFill) html.setAttribute(FILL_ATTR, '1');
+      if (pass1Failed && !hadFreeze) html.removeAttribute(FREEZE_ATTR);
     }
 
-    // Pass 2: batch all DOM attribute and inline !important override mutations.
+    // Pass 2: batch all DOM attribute and inline !important override mutations while still frozen.
     for (const { el, attrUpdates, attrRemovals, inlineUpdates, inlineRemovals } of writes) {
       for (const attr of attrRemovals) {
         if (el.hasAttribute(attr)) el.removeAttribute(attr);
@@ -1069,6 +1087,14 @@
 
     if (newRuleFlag.changed) rulesVersion++;
     flushDynamicStylesheet(doc, newRuleFlag.changed || visitedShadow.size > 0);
+    if (!hadFreeze) {
+      // Flush final dark styles while transition:none is still active so releasing the freeze
+      // never animates from light or mid-transition gray back to dark.
+      if (win.getComputedStyle) {
+        void win.getComputedStyle(doc.body).backgroundColor;
+      }
+      html.removeAttribute(FREEZE_ATTR);
+    }
     if (remaining && remaining.length > 0 && typeof onRemaining === 'function') {
       onRemaining(remaining);
     }
@@ -1189,6 +1215,7 @@
     PDF_TOOLBAR_HEIGHT_PX,
     ROOT_ATTR,
     FILL_ATTR,
+    FREEZE_ATTR,
     MONO_LOGO_ATTR,
     buildRootFilter,
     buildThemeCss,

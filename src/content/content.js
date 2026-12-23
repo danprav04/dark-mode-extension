@@ -56,6 +56,8 @@
   let lastHoverEl = null;
   let hoverLeaveTimer = null;
   const pendingLeaveElements = new Set();
+  let fullScanDone = false;
+  let lastFillRootBg = null;
 
   function isPdfDocument() {
     return Boolean(document.contentType && PDF_MIME_RE.test(document.contentType));
@@ -328,6 +330,12 @@
     document.addEventListener('transitionend', (e) => {
       if (!state.applied || !e.target || e.target.nodeType !== 1) return;
       if (e.propertyName && !INTERACTION_PROPS.has(e.propertyName)) return;
+      // Ignore background startup/page animations; only react to hovered/focused elements.
+      try {
+        if (!e.target.matches(':hover, :focus, :focus-within')) return;
+      } catch {
+        return;
+      }
       restyleInteractionElements([e.target]);
     }, { capture: true, passive: true });
   }
@@ -357,6 +365,8 @@
   function disableTheme(status) {
     clearSettledTimer();
     stopBgObserver();
+    fullScanDone = false;
+    lastFillRootBg = null;
     if (state.applied) {
       themeApi.removeTheme(document);
       state.applied = false;
@@ -367,11 +377,17 @@
 
   function enableTheme(status, { fillRootBg = false } = {}) {
     if (!document.documentElement) return;
+    if (state.applied && fullScanDone && state.status === status && lastFillRootBg === fillRootBg) {
+      themeApi.rewriteAccessibleStylesheets(document);
+      return;
+    }
     themeApi.setShadowRootListener(observeShadowRoot);
     themeApi.applyTheme(document, state.settings, { fillRootBg });
     state.applied = true;
     state.status = status;
+    lastFillRootBg = fillRootBg;
     if (document.body) {
+      fullScanDone = true;
       themeApi.applyDynamicStyles(window, document, null, (remaining) => {
         for (let i = 0; i < remaining.length; i++) {
           pendingDynamicElements.add(remaining[i]);
@@ -391,6 +407,8 @@
     if (!html || !window.getComputedStyle) return '';
     const prevRoot = html.getAttribute(probeApi.PROBE_ROOT_ATTR);
     const hadFill = html.hasAttribute(probeApi.PROBE_FILL_ATTR);
+    const hadFreeze = html.hasAttribute(themeApi.FREEZE_ATTR);
+    if (prevRoot !== null && !hadFreeze) html.setAttribute(themeApi.FREEZE_ATTR, '1');
     if (prevRoot !== null) html.removeAttribute(probeApi.PROBE_ROOT_ATTR);
     if (hadFill) html.removeAttribute(probeApi.PROBE_FILL_ATTR);
     try {
@@ -400,6 +418,10 @@
     } finally {
       if (prevRoot !== null) html.setAttribute(probeApi.PROBE_ROOT_ATTR, prevRoot);
       if (hadFill) html.setAttribute(probeApi.PROBE_FILL_ATTR, '1');
+      if (prevRoot !== null && !hadFreeze) {
+        if (document.body) void window.getComputedStyle(document.body).backgroundColor;
+        html.removeAttribute(themeApi.FREEZE_ATTR);
+      }
     }
   }
 
@@ -557,7 +579,10 @@
             cssAdded = true;
           } else if (tag === 'LINK' && /stylesheet/i.test(node.getAttribute('rel') || '')) {
             cssAdded = true;
-            node.addEventListener('load', () => scheduleReprobe(120), { once: true });
+            node.addEventListener('load', () => {
+              fullScanDone = false;
+              scheduleReprobe(240);
+            }, { once: true });
           } else if (tag === 'META' && (node.getAttribute('name') || '').toLowerCase() === 'theme-color') {
             if (state.applied && !node.hasAttribute('data-autodark-meta')) {
               themeApi.syncThemeColorMeta(document, true);
@@ -566,7 +591,7 @@
         }
       }
       if (cssAdded && state.siteMode === 'auto' && state.settings.enabled) {
-        scheduleReprobe(160);
+        scheduleReprobe(300);
       }
     });
     headObserver.observe(document.head, { childList: true });

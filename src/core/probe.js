@@ -536,11 +536,16 @@
 
   function collectDomSignals(win, doc) {
     const html = doc.documentElement;
-    // Temporarily strip AutoDark's own root attributes so re-probes ALWAYS read true site colors.
+    // Temporarily strip AutoDark's own root attributes (while freezing CSS transitions!)
+    // so re-probes ALWAYS read true un-transitioned site colors without causing flicker.
     const prevRootAttr = html && html.getAttribute ? html.getAttribute(PROBE_ROOT_ATTR) : null;
     const hadFillAttr = Boolean(html && html.hasAttribute && html.hasAttribute(PROBE_FILL_ATTR));
-    if (prevRootAttr !== null) html.removeAttribute(PROBE_ROOT_ATTR);
-    if (hadFillAttr) html.removeAttribute(PROBE_FILL_ATTR);
+    const hadFreezeAttr = Boolean(html && html.hasAttribute && html.hasAttribute('data-autodark-freeze'));
+    if (prevRootAttr !== null && html) {
+      if (!hadFreezeAttr) html.setAttribute('data-autodark-freeze', '1');
+      html.removeAttribute(PROBE_ROOT_ATTR);
+    }
+    if (hadFillAttr && html) html.removeAttribute(PROBE_FILL_ATTR);
 
     try {
       const prefersDark = Boolean(
@@ -583,6 +588,11 @@
     } finally {
       if (prevRootAttr !== null && html) html.setAttribute(PROBE_ROOT_ATTR, prevRootAttr);
       if (hadFillAttr && html) html.setAttribute(PROBE_FILL_ATTR, '1');
+      if (prevRootAttr !== null && !hadFreezeAttr && html) {
+        // Flush restored styles while transitions are still frozen so no dark->light->dark animation starts.
+        if (doc.body && win.getComputedStyle) void win.getComputedStyle(doc.body).backgroundColor;
+        html.removeAttribute('data-autodark-freeze');
+      }
     }
   }
 
