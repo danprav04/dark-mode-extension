@@ -78,4 +78,19 @@ describe('dynamic HSL palette transformations', () => {
 
     assert.equal(palette.transformGradient('linear-gradient(180deg, #0b0d17 0%, #141726 100%)'), null);
   });
+
+  it('darkens light solid box-shadow hairlines while keeping dark drop shadows and colored rings', () => {
+    const hairline = palette.transformBoxShadow('inset 0 -1px 0 rgb(218, 220, 224)');
+    assert.ok(hairline);
+    assert.doesNotMatch(hairline, /218, 220, 224/);
+
+    const mixed = palette.transformBoxShadow('rgba(0, 0, 0, 0.2) 0px 2px 6px, rgb(232, 234, 237) 0px 1px 0px inset');
+    assert.ok(mixed);
+    assert.match(mixed, /rgba\(0, 0, 0, 0\.2\)/);
+    assert.doesNotMatch(mixed, /232, 234, 237/);
+
+    assert.equal(palette.transformBoxShadow('rgba(0, 0, 0, 0.35) 0px 4px 12px'), null);
+    assert.equal(palette.transformBoxShadow('rgb(26, 115, 232) 0px 0px 0px 2px'), null);
+    assert.equal(palette.transformBoxShadow('none'), null);
+  });
 });

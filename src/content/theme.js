@@ -47,6 +47,7 @@
   const AD_BDB = 'data-ad-bdb';
   const AD_BDL = 'data-ad-bdl';
   const AD_OL = 'data-ad-ol';
+  const AD_BS = 'data-ad-bs';
   const AD_FILL = 'data-ad-fill';
   const AD_STROKE = 'data-ad-stroke';
   const AD_BF = 'data-ad-bf';
@@ -57,7 +58,7 @@
 
   const ALL_AD_ATTRS = [
     AD_BG, AD_FG, AD_BI, AD_BD, AD_BDT, AD_BDR, AD_BDB, AD_BDL,
-    AD_OL, AD_FILL, AD_STROKE, AD_BF, AD_AF, AD_BFC, AD_AFC, AD_PH, MONO_LOGO_ATTR,
+    AD_OL, AD_BS, AD_FILL, AD_STROKE, AD_BF, AD_AF, AD_BFC, AD_AFC, AD_PH, MONO_LOGO_ATTR,
   ];
 
   const SKIP_TAGS = new Set([
@@ -68,7 +69,8 @@
   const SMALL_ACCENT_CLASS_RE = /\b(?:badge|btn|button|pill|chip|tag|swatch|label|alert-dot|notif|count|avatar)\b/i;
 
   const MAX_INITIAL_ELEMENTS = 4000;
-  const MAX_EXTRA_ELEMENTS = 600;
+  const MAX_TOTAL_INITIAL_ELEMENTS = 25000;
+  const MAX_EXTRA_ELEMENTS = 800;
   const OBSIDIAN_BASE = { r: 19, g: 21, b: 25, a: 1 }; // #131519
 
   const ruleRegistry = new Map();
@@ -661,13 +663,14 @@
       const bwL = parseFloat(style.borderLeftWidth) > 0 && style.borderLeftStyle !== 'none';
 
       if (bwT || bwR || bwB || bwL) {
-        const sameColors =
-          (!bwT || !bwR || style.borderTopColor === style.borderRightColor) &&
-          (!bwT || !bwB || style.borderTopColor === style.borderBottomColor) &&
-          (!bwT || !bwL || style.borderTopColor === style.borderLeftColor);
+        const visibleColors = [];
+        if (bwT) visibleColors.push(style.borderTopColor);
+        if (bwR) visibleColors.push(style.borderRightColor);
+        if (bwB) visibleColors.push(style.borderBottomColor);
+        if (bwL) visibleColors.push(style.borderLeftColor);
+        const sameColors = visibleColors.every((c) => c === visibleColors[0]);
         if (sameColors) {
-          const ref = bwT ? style.borderTopColor : bwR ? style.borderRightColor : bwB ? style.borderBottomColor : style.borderLeftColor;
-          const darkBd = paletteApi.transformBorder(colorApi.parseColor(ref));
+          const darkBd = paletteApi.transformBorder(colorApi.parseColor(visibleColors[0]));
           queueColorAttr(AD_BD, 'border-color', darkBd);
           attrRemovals.push(AD_BDT, AD_BDR, AD_BDB, AD_BDL);
         } else {
@@ -687,6 +690,14 @@
         queueColorAttr(AD_OL, 'outline-color', darkOl);
       } else {
         attrRemovals.push(AD_OL);
+      }
+
+      // Box-shadow hairlines/rings (e.g. Material 3 / Drive inset 0 -1px 0 #dadce0 dividers)
+      if (style.boxShadow && style.boxShadow !== 'none') {
+        const darkBs = paletteApi.transformBoxShadow(style.boxShadow);
+        queueColorAttr(AD_BS, 'box-shadow', darkBs);
+      } else {
+        attrRemovals.push(AD_BS);
       }
 
       // Pseudo-elements ::before / ::after backgrounds & icon/glyph colors (e.g. FontAwesome kebab/chevrons)
@@ -811,7 +822,7 @@
    * Temporarily disables AutoDark's root attribute so computed reads always see original colors
    * when re-analyzing mutated elements.
    */
-  function applyDynamicStyles(win, doc, extraElements = null) {
+  function applyDynamicStyles(win, doc, extraElements = null, onRemaining = null) {
     const html = doc.documentElement;
     if (!html || html.getAttribute(ROOT_ATTR) !== 'on' || !doc.body) return 0;
 
@@ -820,6 +831,7 @@
     const writes = [];
     const newRuleFlag = { changed: false };
     const visitedShadow = new Set();
+    let remaining = null;
 
     // Disable dynamic overrides synchronously while sampling raw colors on target nodes.
     const hadFill = html.hasAttribute(FILL_ATTR);
@@ -827,9 +839,16 @@
     if (hadFill) html.removeAttribute(FILL_ATTR);
 
     try {
-      const elements = extraElements && extraElements.length > 0
-        ? extraElements.slice(0, MAX_EXTRA_ELEMENTS)
-        : [html, doc.body, ...doc.body.querySelectorAll('*')].slice(0, MAX_INITIAL_ELEMENTS);
+      let elements;
+      if (extraElements && extraElements.length > 0) {
+        elements = extraElements.slice(0, MAX_EXTRA_ELEMENTS);
+      } else {
+        const all = [html, doc.body, ...doc.body.querySelectorAll('*')];
+        elements = all.slice(0, MAX_INITIAL_ELEMENTS);
+        if (all.length > MAX_INITIAL_ELEMENTS) {
+          remaining = all.slice(MAX_INITIAL_ELEMENTS, MAX_TOTAL_INITIAL_ELEMENTS);
+        }
+      }
 
       for (let i = 0; i < elements.length; i++) {
         const el = elements[i];
@@ -841,7 +860,7 @@
           shadowRoots.add(el.shadowRoot);
           if (typeof el.shadowRoot.querySelectorAll === 'function') {
             const inner = el.shadowRoot.querySelectorAll('*');
-            const limit = Math.min(inner.length, 300);
+            const limit = Math.min(inner.length, 600);
             for (let j = 0; j < limit; j++) {
               analyzeElement(inner[j], win, writes, newRuleFlag);
             }
@@ -870,6 +889,9 @@
 
     if (newRuleFlag.changed) rulesVersion++;
     flushDynamicStylesheet(doc, newRuleFlag.changed || visitedShadow.size > 0);
+    if (remaining && remaining.length > 0 && typeof onRemaining === 'function') {
+      onRemaining(remaining);
+    }
     return writes.length;
   }
 

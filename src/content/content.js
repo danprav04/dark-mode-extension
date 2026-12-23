@@ -149,7 +149,7 @@
     bgThrottleTimer = null;
     if (!state.applied || !document.body) return;
 
-    const batchLimit = 500;
+    const batchLimit = 800;
     const allPending = Array.from(pendingDynamicElements);
     const elList = allPending.length > 0 ? allPending.slice(0, batchLimit) : null;
     pendingDynamicElements = new Set(allPending.slice(batchLimit));
@@ -161,7 +161,7 @@
     if (imgList) themeApi.markMonochromeLogos(window, document, imgList);
 
     if (pendingDynamicElements.size > 0) {
-      scheduleAssetFlush(60);
+      scheduleAssetFlush(16);
     }
   }
 
@@ -170,7 +170,7 @@
     bgThrottleTimer = setTimeout(flushAssetEnhancements, delay);
   }
 
-  function collectSubtreeCandidates(node) {
+  function collectSubtreeCandidates(node, maxDescendants = 2000) {
     if (!node || node.nodeType !== 1) return;
     pendingDynamicElements.add(node);
     if (node.tagName === 'IMG') {
@@ -185,7 +185,7 @@
 
     if (typeof node.querySelectorAll !== 'function') return;
     const descendants = node.querySelectorAll('*');
-    const limit = Math.min(descendants.length, 450);
+    const limit = Math.min(descendants.length, maxDescendants);
     for (let i = 0; i < limit; i++) {
       const child = descendants[i];
       pendingDynamicElements.add(child);
@@ -200,19 +200,21 @@
       for (const m of mutations) {
         if (m.type === 'childList') {
           for (const added of m.addedNodes) {
-            collectSubtreeCandidates(added);
+            collectSubtreeCandidates(added, 2000);
           }
         } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
-          pendingDynamicElements.add(m.target);
+          // Also scan descendants when a parent container toggles class/style/hidden to reveal content.
+          const descCap = m.attributeName === 'hidden' ? 2000 : 300;
+          collectSubtreeCandidates(m.target, descCap);
         }
       }
-      scheduleAssetFlush(180);
+      scheduleAssetFlush(120);
     });
     bgObserver.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['style', 'class'],
+      attributeFilter: ['style', 'class', 'hidden'],
     });
   }
 
@@ -250,7 +252,12 @@
     state.applied = true;
     state.status = status;
     if (document.body) {
-      themeApi.applyDynamicStyles(window, document);
+      themeApi.applyDynamicStyles(window, document, null, (remaining) => {
+        for (let i = 0; i < remaining.length; i++) {
+          pendingDynamicElements.add(remaining[i]);
+        }
+        scheduleAssetFlush(16);
+      });
       themeApi.markMonochromeLogos(window, document);
       hookLateLogos();
       startBgObserver();

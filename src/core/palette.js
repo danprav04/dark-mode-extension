@@ -234,6 +234,52 @@
     return changed ? rewritten : null;
   }
 
+  function splitTopLevelCommas(str) {
+    const parts = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      else if (ch === ',' && depth === 0) {
+        parts.push(str.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    if (start < str.length) parts.push(str.slice(start).trim());
+    return parts;
+  }
+
+  /**
+   * Adapts light solid box-shadow hairlines/rings (e.g. Material 3 / Drive
+   * `inset 0 -1px 0 #dadce0` row dividers) while preserving dark drop shadows
+   * and colored focus rings. Returns null if nothing changed.
+   */
+  function transformBoxShadow(boxShadow) {
+    if (!boxShadow || typeof boxShadow !== 'string' || boxShadow === 'none') return null;
+    const colorRe = /(?:rgba?|hsla?|hwb|oklch|oklab|color)\([^()]+\)|#[0-9a-f]{3,8}\b/gi;
+    const shadows = splitTopLevelCommas(boxShadow);
+    let changed = false;
+
+    const rewritten = shadows.map((shadow) => {
+      if (!shadow || shadow === 'none') return shadow;
+      return shadow.replace(colorRe, (token) => {
+        const parsed = colorApi.parseColor(token);
+        if (!parsed || (parsed.a ?? 1) < 0.08) return token;
+        const { s, l } = rgbToHsl(parsed);
+        // Only darken neutral/near-neutral light shadows (white-gray dividers & rings).
+        if (l < 0.6 || s >= 0.45) return token;
+        const dark = transformBorder(parsed);
+        if (!dark) return token;
+        changed = true;
+        return dark;
+      });
+    });
+
+    return changed ? rewritten.join(', ') : null;
+  }
+
   const api = {
     rgbToHsl,
     hslToRgb,
@@ -244,6 +290,7 @@
     transformText,
     transformBorder,
     transformGradient,
+    transformBoxShadow,
   };
 
   root.AutoDarkPalette = api;
