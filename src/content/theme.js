@@ -164,6 +164,34 @@
     color: #939ba8 !important;
     opacity: 1 !important;
   }
+
+  /* Darken custom light scrollbars (e.g. Google Admin sidebars using ::-webkit-scrollbar). */
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)),
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) * {
+    scrollbar-color: #3f4552 #14161b !important;
+  }
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))${HIGH_SPEC}::-webkit-scrollbar,
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) *${HIGH_SPEC}::-webkit-scrollbar {
+    background-color: #14161b !important;
+  }
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))${HIGH_SPEC}::-webkit-scrollbar-track,
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) *${HIGH_SPEC}::-webkit-scrollbar-track {
+    background-color: #14161b !important;
+    box-shadow: none !important;
+  }
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))${HIGH_SPEC}::-webkit-scrollbar-thumb,
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) *${HIGH_SPEC}::-webkit-scrollbar-thumb {
+    background-color: #3f4552 !important;
+    border-color: #14161b !important;
+  }
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))${HIGH_SPEC}::-webkit-scrollbar-thumb:hover,
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) *${HIGH_SPEC}::-webkit-scrollbar-thumb:hover {
+    background-color: #545c6c !important;
+  }
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))${HIGH_SPEC}::-webkit-scrollbar-corner,
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) *${HIGH_SPEC}::-webkit-scrollbar-corner {
+    background-color: #14161b !important;
+  }
 }
 
 @media print {
@@ -211,6 +239,9 @@
       `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea, select, button){color-scheme:dark;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea)[${AD_PH}="1"]${HIGH_SPEC}::placeholder{color:#939ba8 !important;opacity:1 !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) img[${MONO_LOGO_ATTR}="1"]${HIGH_SPEC}{filter:invert(0.92) brightness(1.06) !important;}`,
+      `:host-context(html[${ROOT_ATTR}="on"]) *{scrollbar-color:#3f4552 #14161b !important;}`,
+      `:host-context(html[${ROOT_ATTR}="on"]) *${HIGH_SPEC}::-webkit-scrollbar-track{background-color:#14161b !important;box-shadow:none !important;}`,
+      `:host-context(html[${ROOT_ATTR}="on"]) *${HIGH_SPEC}::-webkit-scrollbar-thumb{background-color:#3f4552 !important;border-color:#14161b !important;}`,
     );
     return `@media screen {\n${parts.join('\n')}\n}\n`;
   }

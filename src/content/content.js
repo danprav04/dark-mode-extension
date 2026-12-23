@@ -52,6 +52,10 @@
   let cachedVerdict = null;
   let lastRootStyleSnap = '';
   let printing = false;
+  let interactionHooked = false;
+  let lastHoverEl = null;
+  let hoverLeaveTimer = null;
+  const pendingLeaveElements = new Set();
 
   function isPdfDocument() {
     return Boolean(document.contentType && PDF_MIME_RE.test(document.contentType));
@@ -148,6 +152,12 @@
     }
     pendingDynamicElements.clear();
     pendingImgElements.clear();
+    if (hoverLeaveTimer) {
+      clearTimeout(hoverLeaveTimer);
+      hoverLeaveTimer = null;
+    }
+    pendingLeaveElements.clear();
+    lastHoverEl = null;
   }
 
   function flushAssetEnhancements() {
@@ -233,6 +243,95 @@
     shadowObservers.set(sr, observeRootMutations(sr));
   }
 
+  function collectInteractionChain(startNode, maxDepth = 6) {
+    const chain = [];
+    let curr = startNode;
+    for (let i = 0; i < maxDepth && curr; i++) {
+      if (curr.nodeType === 1 && curr !== document.documentElement && curr !== document.body) {
+        chain.push(curr);
+      }
+      if (curr.parentElement) {
+        curr = curr.parentElement;
+      } else if (typeof curr.getRootNode === 'function') {
+        const rn = curr.getRootNode();
+        curr = rn && rn.host ? rn.host : null;
+      } else {
+        curr = null;
+      }
+    }
+    return chain;
+  }
+
+  function restyleInteractionElements(elements) {
+    if (!state.applied || !document.body || !elements || elements.length === 0) return;
+    themeApi.applyDynamicStyles(window, document, elements);
+    if (bgObserver) bgObserver.takeRecords();
+    for (const obs of shadowObservers.values()) obs.takeRecords();
+  }
+
+  function scheduleLeaveRestyle(elements) {
+    for (const el of elements) pendingLeaveElements.add(el);
+    if (hoverLeaveTimer) return;
+    hoverLeaveTimer = setTimeout(() => {
+      hoverLeaveTimer = null;
+      if (!state.applied || pendingLeaveElements.size === 0) {
+        pendingLeaveElements.clear();
+        return;
+      }
+      const list = Array.from(pendingLeaveElements);
+      pendingLeaveElements.clear();
+      restyleInteractionElements(list);
+    }, 80);
+  }
+
+  // Catch cross-origin :hover / :focus / :focus-within / transition color flips (e.g. light
+  // table rows or search bars whose stylesheet rules cannot be read via sheet.cssRules).
+  function hookInteractionRestyle() {
+    if (interactionHooked) return;
+    interactionHooked = true;
+    const INTERACTION_PROPS = new Set(['background-color', 'background-image', 'box-shadow', 'border-color']);
+
+    document.addEventListener('pointerover', (e) => {
+      if (!state.applied || !e.target || e.target.nodeType !== 1) return;
+      const target = typeof e.composedPath === 'function' && e.composedPath()[0]?.nodeType === 1
+        ? e.composedPath()[0]
+        : e.target;
+      if (target === lastHoverEl) return;
+      lastHoverEl = target;
+      restyleInteractionElements(collectInteractionChain(target, 6));
+    }, { capture: true, passive: true });
+
+    document.addEventListener('pointerout', (e) => {
+      if (!state.applied || !e.target || e.target.nodeType !== 1) return;
+      const target = typeof e.composedPath === 'function' && e.composedPath()[0]?.nodeType === 1
+        ? e.composedPath()[0]
+        : e.target;
+      scheduleLeaveRestyle(collectInteractionChain(target, 6));
+    }, { capture: true, passive: true });
+
+    document.addEventListener('focusin', (e) => {
+      if (!state.applied || !e.target || e.target.nodeType !== 1) return;
+      const target = typeof e.composedPath === 'function' && e.composedPath()[0]?.nodeType === 1
+        ? e.composedPath()[0]
+        : e.target;
+      restyleInteractionElements(collectInteractionChain(target, 6));
+    }, { capture: true, passive: true });
+
+    document.addEventListener('focusout', (e) => {
+      if (!state.applied || !e.target || e.target.nodeType !== 1) return;
+      const target = typeof e.composedPath === 'function' && e.composedPath()[0]?.nodeType === 1
+        ? e.composedPath()[0]
+        : e.target;
+      scheduleLeaveRestyle(collectInteractionChain(target, 6));
+    }, { capture: true, passive: true });
+
+    document.addEventListener('transitionend', (e) => {
+      if (!state.applied || !e.target || e.target.nodeType !== 1) return;
+      if (e.propertyName && !INTERACTION_PROPS.has(e.propertyName)) return;
+      restyleInteractionElements([e.target]);
+    }, { capture: true, passive: true });
+  }
+
   function startBgObserver() {
     if (bgObserver || !document.body || typeof MutationObserver === 'undefined') return;
     bgObserver = observeRootMutations(document.body);
@@ -282,6 +381,7 @@
       themeApi.markMonochromeLogos(window, document);
       hookLateLogos();
       startBgObserver();
+      hookInteractionRestyle();
     }
     notifyBackground();
   }
