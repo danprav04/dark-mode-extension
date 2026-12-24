@@ -59,7 +59,14 @@
   const AD_AF_BI = 'data-ad-af-bi';
   const AD_BF_BS = 'data-ad-bf-bs';
   const AD_AF_BS = 'data-ad-af-bs';
+  const AD_FLT = 'data-ad-flt';
+  const AD_BF_FLT = 'data-ad-bf-flt';
+  const AD_AF_FLT = 'data-ad-af-flt';
   const AD_PH = 'data-ad-ph';
+
+  const DARK_ICON_FILTER = 'invert(0.88) brightness(1.08)';
+  const BLACK_ICON_URL_RE = /(?:_|\/|-)(?:black|gm_grey|grey[5-9]00|gray[5-9]00|nv[5-9]00|n[6-9]00)(?:_|-|\.)/i;
+  const COLORED_ICON_URL_RE = /white|yellow|gold|red|blue|green|orange|purple|pink|color|goog/i;
 
   // Boost dynamic rule specificity by (3,0,0) so #id rules with !important (e.g. #gb, #yDmH0d)
   // cannot pin light surfaces behind AutoDark's darkened text and icons.
@@ -68,7 +75,7 @@
   const ALL_AD_ATTRS = [
     AD_BG, AD_FG, AD_BI, AD_BD, AD_BDT, AD_BDR, AD_BDB, AD_BDL,
     AD_OL, AD_BS, AD_FILL, AD_STROKE, AD_BF, AD_AF, AD_BFC, AD_AFC,
-    AD_BF_BI, AD_AF_BI, AD_BF_BS, AD_AF_BS, AD_PH, MONO_LOGO_ATTR,
+    AD_BF_BI, AD_AF_BI, AD_BF_BS, AD_AF_BS, AD_FLT, AD_BF_FLT, AD_AF_FLT, AD_PH, MONO_LOGO_ATTR,
   ];
 
   const SKIP_TAGS = new Set([
@@ -87,6 +94,8 @@
   const shadowRoots = new Set();
   const scannedLogoNodes = new WeakSet();
   const effectiveBgMap = new WeakMap();
+  const surfaceAnchorMap = new WeakMap();
+  const anchoredCardSet = new WeakSet();
   const preservedBrightSet = new WeakSet();
   const processedSheets = new WeakSet();
   const inlineOverrides = new Map();
@@ -703,6 +712,20 @@
     return null;
   }
 
+  function isBlackIconUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    return BLACK_ICON_URL_RE.test(url) && !COLORED_ICON_URL_RE.test(url);
+  }
+
+  function isBlackIconBgImage(bgImage) {
+    if (!bgImage || typeof bgImage !== 'string' || !bgImage.includes('url(')) return false;
+    const match = bgImage.match(/url\(\s*['"]?([^)'"]+)['"]?\s*\)/i);
+    if (!match) return false;
+    const url = match[1];
+    if (url.startsWith('data:')) return false;
+    return isBlackIconUrl(url);
+  }
+
   function getEffectiveParentBg(el) {
     let curr = getParentOrHost(el);
     let steps = 0;
@@ -712,6 +735,29 @@
       steps++;
     }
     return OBSIDIAN_BASE;
+  }
+
+  function getEffectiveParentAnchor(el) {
+    let curr = getParentOrHost(el);
+    let steps = 0;
+    while (curr && steps < 40) {
+      if (surfaceAnchorMap.has(curr)) return surfaceAnchorMap.get(curr);
+      curr = getParentOrHost(curr);
+      steps++;
+    }
+    return null;
+  }
+
+  function hasAnchoredAncestor(el) {
+    let curr = getParentOrHost(el);
+    let steps = 0;
+    while (curr && steps < 40) {
+      if (anchoredCardSet.has(curr)) return true;
+      if (surfaceAnchorMap.has(curr) && surfaceAnchorMap.get(curr) === null) return false;
+      curr = getParentOrHost(curr);
+      steps++;
+    }
+    return false;
   }
 
   /**
@@ -768,20 +814,40 @@
       const rect = el.getBoundingClientRect();
       const isSmallInteractive = hasSmallAccentHint(el, rect);
 
+      const parentAnchor = getEffectiveParentAnchor(el);
+      const insideAnchoredCard = hasAnchoredAncestor(el);
+      const canHarmonize = Boolean(
+        parentAnchor && ((!isSmallInteractive && rect.width >= 260 && rect.height >= 120) || insideAnchoredCard),
+      );
+
       // Background color
       const parsedBg = colorApi.parseColor(style.backgroundColor);
       if (parsedBg && parsedBg.a >= 0.05) {
-        const darkBg = paletteApi.transformBackground(parsedBg, { isSmallInteractive });
+        const darkBg = paletteApi.transformBackground(parsedBg, {
+          isSmallInteractive,
+          surfaceAnchor: canHarmonize ? parentAnchor : null,
+        });
         if (darkBg) {
           queueColorAttr(AD_BG, 'background-color', darkBg);
           const darkParsed = colorApi.parseColor(darkBg);
           elBg = colorApi.composite(darkParsed, parentBg);
+          if (canHarmonize) {
+            surfaceAnchorMap.set(el, parentAnchor);
+            anchoredCardSet.add(el);
+          }
         } else {
           attrRemovals.push(AD_BG);
           elBg = colorApi.composite(parsedBg, parentBg);
           // Track preserved bright badges/chips so dark text inside stays dark.
           if (colorApi.luminance(elBg) > 0.38) {
             preservedBrightSet.add(el);
+          } else if (parsedBg.a >= 0.85) {
+            const hsl = paletteApi.rgbToHsl(elBg);
+            if (hsl.s < 0.18 && hsl.l >= 0.14 && hsl.l <= 0.28) {
+              surfaceAnchorMap.set(el, elBg);
+            } else {
+              surfaceAnchorMap.set(el, null);
+            }
           }
         }
       } else {
@@ -789,12 +855,23 @@
         if (parentWasPreservedBright) preservedBrightSet.add(el);
       }
 
-      // Background gradient (keep raster url() photos untouched; allow gradients layered with SVG icons)
+      // Background gradient or small monochrome dark icon URL (keep raster url() photos untouched)
       const bgImg = style.backgroundImage;
       if (bgImg && bgImg !== 'none') {
-        if (isRasterUrlBg(bgImg) && (!parsedBg || parsedBg.a < 0.5)) {
-          hasPhotoBg = true;
+        if (
+          isBlackIconBgImage(bgImg) &&
+          !preservedBrightSet.has(el) &&
+          colorApi.luminance(elBg) < 0.35 &&
+          el.children.length === 0 &&
+          !(el.textContent || '').trim() &&
+          rect.width > 0 && rect.height > 0 && rect.width <= 40 && rect.height <= 40 &&
+          !(style.filter && style.filter.includes('invert('))
+        ) {
           attrRemovals.push(AD_BI);
+          queueColorAttr(AD_FLT, 'filter', DARK_ICON_FILTER);
+        } else if (isRasterUrlBg(bgImg) && (!parsedBg || parsedBg.a < 0.5)) {
+          hasPhotoBg = true;
+          attrRemovals.push(AD_BI, AD_FLT);
         } else if (bgImg.includes('gradient(') && !isRasterUrlBg(bgImg)) {
           const darkGrad = paletteApi.transformGradient(bgImg);
           if (darkGrad) {
@@ -805,6 +882,7 @@
           } else {
             attrRemovals.push(AD_BI);
           }
+          attrRemovals.push(AD_FLT);
         } else if (
           /data:image\/svg\+xml/i.test(bgImg) &&
           !preservedBrightSet.has(el) &&
@@ -814,11 +892,12 @@
           const liftedSvgBg = liftDarkSvgDataUrl(bgImg, '#d4d8e0');
           if (liftedSvgBg) queueColorAttr(AD_BI, 'background-image', liftedSvgBg);
           else attrRemovals.push(AD_BI);
+          attrRemovals.push(AD_FLT);
         } else {
-          attrRemovals.push(AD_BI);
+          attrRemovals.push(AD_BI, AD_FLT);
         }
       } else {
-        attrRemovals.push(AD_BI);
+        attrRemovals.push(AD_BI, AD_FLT);
       }
 
       effectiveBgMap.set(el, elBg);
@@ -890,10 +969,10 @@
         attrRemovals.push(AD_BS);
       }
 
-      // Pseudo-elements ::before / ::after backgrounds, gradients, box-shadows & icon/glyph colors
-      for (const [pseudo, bgAttr, fgAttr, biAttr, bsAttr] of [
-        ['::before', AD_BF, AD_BFC, AD_BF_BI, AD_BF_BS],
-        ['::after', AD_AF, AD_AFC, AD_AF_BI, AD_AF_BS],
+      // Pseudo-elements ::before / ::after backgrounds, gradients, box-shadows, icon filters & glyph colors
+      for (const [pseudo, bgAttr, fgAttr, biAttr, bsAttr, fltAttr] of [
+        ['::before', AD_BF, AD_BFC, AD_BF_BI, AD_BF_BS, AD_BF_FLT],
+        ['::after', AD_AF, AD_AFC, AD_AF_BI, AD_AF_BS, AD_AF_FLT],
       ]) {
         const ps = win.getComputedStyle(el, pseudo);
         if (ps && ps.content && ps.content !== 'none' && ps.content !== 'normal') {
@@ -912,6 +991,7 @@
             : null;
           if (darkPBi) {
             queueColorAttr(biAttr, 'background-image', darkPBi, pseudo);
+            attrRemovals.push(fltAttr);
             const avg = colorApi.averageColors(colorApi.extractGradientColors(darkPBi));
             if (avg && avg.a >= 0.25) effectivePseudoBg = colorApi.composite(avg, effectivePseudoBg);
           } else if (
@@ -923,8 +1003,18 @@
             darkPBi = liftDarkSvgDataUrl(pBi, '#d4d8e0');
             if (darkPBi) queueColorAttr(biAttr, 'background-image', darkPBi, pseudo);
             else attrRemovals.push(biAttr);
-          } else {
+            attrRemovals.push(fltAttr);
+          } else if (
+            pBi && isBlackIconBgImage(pBi) &&
+            !preservedBrightSet.has(el) &&
+            colorApi.luminance(effectivePseudoBg) < 0.35 &&
+            !(parseFloat(ps.width) > 40 || parseFloat(ps.height) > 40) &&
+            !(ps.filter && ps.filter.includes('invert('))
+          ) {
             attrRemovals.push(biAttr);
+            queueColorAttr(fltAttr, 'filter', DARK_ICON_FILTER, pseudo);
+          } else {
+            attrRemovals.push(biAttr, fltAttr);
           }
 
           const pBs = ps.boxShadow && ps.boxShadow !== 'none' ? paletteApi.transformBoxShadow(ps.boxShadow) : null;
@@ -936,7 +1026,7 @@
           if (darkPFg) queueColorAttr(fgAttr, 'color', darkPFg, pseudo);
           else attrRemovals.push(fgAttr);
         } else {
-          attrRemovals.push(bgAttr, fgAttr, biAttr, bsAttr);
+          attrRemovals.push(bgAttr, fgAttr, biAttr, bsAttr, fltAttr);
         }
       }
     } else if ((isSvgChild || isSvgRoot) && !parentWasPreservedBright && !isInsideQrCode(el)) {
@@ -1278,7 +1368,11 @@
           tagged++;
         }
       } catch {
-        // Cross-origin image without CORS headers — leave native pixels safely.
+        // Cross-origin image without CORS headers: only invert explicit monochrome dark Material icon URLs.
+        if (rect.width <= 40 && rect.height <= 40 && isBlackIconUrl(srcLower)) {
+          img.setAttribute(MONO_LOGO_ATTR, '1');
+          tagged++;
+        }
       }
     }
     return tagged;
@@ -1316,6 +1410,7 @@
     applyDynamicStyles,
     rewriteAccessibleStylesheets,
     isMonochromeDarkLogoPixels,
+    isBlackIconUrl,
     liftDarkSvgDataUrl,
     markMonochromeLogos,
     setShadowRootListener,

@@ -108,9 +108,30 @@
    * Maps a light/pastel background color onto a clean neutral-obsidian surface ladder.
    * Caps saturation on near-whites so tinted off-whites (#f2f7f3, #f3f5fa) never turn plum or muddy.
    */
-  function transformBackground(color, { isSmallInteractive = false } = {}) {
+  function transformBackground(color, { isSmallInteractive = false, surfaceAnchor = null } = {}) {
     if (!shouldDarkenBackground(color, { isSmallInteractive })) return null;
     const { h, s, l, a } = rgbToHsl(color);
+
+    // Harmonize light cards inside a soft neutral natively dark shell (e.g. Gmail Dark's #2c2c2c)
+    // so they blend seamlessly instead of sinking to #131519.
+    if (surfaceAnchor && (surfaceAnchor.a ?? 1) >= 0.85) {
+      const anc = rgbToHsl(surfaceAnchor);
+      if (anc.s < 0.18 && anc.l >= 0.14 && anc.l <= 0.28) {
+        let targetL;
+        if (l >= 0.96) {
+          targetL = anc.l;
+        } else if (l >= 0.85) {
+          targetL = clamp(anc.l + (0.96 - l) * 0.42, anc.l, 0.34);
+        } else if (l >= 0.65) {
+          targetL = clamp(anc.l + 0.046 + (0.85 - l) * 0.26, anc.l, 0.36);
+        } else {
+          targetL = clamp(anc.l + 0.098, anc.l, 0.38);
+        }
+        const targetS = s < 0.14 ? Math.min(anc.s, 0.06) : Math.min(0.32, s * 0.42);
+        const targetH = targetS < 0.04 ? anc.h : h;
+        return formatColor(hslToRgb(targetH, targetS, targetL, a));
+      }
+    }
 
     let targetL;
     if (l >= 0.96) {
