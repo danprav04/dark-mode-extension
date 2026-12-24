@@ -98,6 +98,15 @@ jobs:
             exit 1
           fi
 
+          node -e '
+            const fs = require("node:fs");
+            const p = process.argv[1];
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            m.update_url = "https://tools.danprav.me/api/extensions/update.xml";
+            delete m.key;
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+          ' "${STAGE}/manifest.json"
+
           ZIP_NAME="autodark-${VERSION}.zip"
           CRX_NAME="autodark-${VERSION}.crx"
           CODEBASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${CRX_NAME}"
