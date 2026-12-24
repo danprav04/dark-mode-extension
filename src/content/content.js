@@ -45,7 +45,9 @@
   let reprobeTimer = null;
   let settledTimer = null;
   let bgThrottleTimer = null;
-  let pendingDynamicElements = new Set();
+  let bgTimerDelay = Infinity;
+  let pendingLiveElements = new Set();
+  let pendingInitialElements = new Set();
   let pendingImgElements = new Set();
   let domReadyHooked = false;
   let loadHooked = false;
@@ -151,8 +153,10 @@
     if (bgThrottleTimer) {
       clearTimeout(bgThrottleTimer);
       bgThrottleTimer = null;
+      bgTimerDelay = Infinity;
     }
-    pendingDynamicElements.clear();
+    pendingLiveElements.clear();
+    pendingInitialElements.clear();
     pendingImgElements.clear();
     if (hoverLeaveTimer) {
       clearTimeout(hoverLeaveTimer);
@@ -164,12 +168,21 @@
 
   function flushAssetEnhancements() {
     bgThrottleTimer = null;
+    bgTimerDelay = Infinity;
     if (!state.applied || !document.body) return;
 
-    const batchLimit = 800;
-    const allPending = Array.from(pendingDynamicElements);
-    const elList = allPending.length > 0 ? allPending.slice(0, batchLimit) : null;
-    pendingDynamicElements = new Set(allPending.slice(batchLimit));
+    // Drain live mutations / newly opened menus BEFORE background initial backlog chunks.
+    const batchLimit = 2000;
+    let elList = null;
+    if (pendingLiveElements.size > 0) {
+      const live = Array.from(pendingLiveElements);
+      elList = live.slice(0, batchLimit);
+      pendingLiveElements = new Set(live.slice(batchLimit));
+    } else if (pendingInitialElements.size > 0) {
+      const backlog = Array.from(pendingInitialElements);
+      elList = backlog.slice(0, batchLimit);
+      pendingInitialElements = new Set(backlog.slice(batchLimit));
+    }
 
     const imgList = pendingImgElements.size > 0 ? Array.from(pendingImgElements) : null;
     pendingImgElements.clear();
@@ -182,25 +195,32 @@
     }
     if (imgList) themeApi.markMonochromeLogos(window, document, imgList);
 
-    if (pendingDynamicElements.size > 0) {
+    if (pendingLiveElements.size > 0) {
+      scheduleAssetFlush(16);
+    } else if (pendingInitialElements.size > 0) {
       scheduleAssetFlush(16);
     }
   }
 
-  function scheduleAssetFlush(delay = 180) {
-    if (!state.applied || bgThrottleTimer) return;
+  function scheduleAssetFlush(delay = 120) {
+    if (!state.applied) return;
+    if (bgThrottleTimer) {
+      if (delay >= bgTimerDelay) return;
+      clearTimeout(bgThrottleTimer);
+    }
+    bgTimerDelay = delay;
     bgThrottleTimer = setTimeout(flushAssetEnhancements, delay);
   }
 
-  function collectSubtreeCandidates(node, maxDescendants = 2000) {
+  function collectSubtreeCandidates(node, maxDescendants = 2000, targetSet = pendingLiveElements) {
     if (!node || node.nodeType !== 1) return;
-    pendingDynamicElements.add(node);
+    targetSet.add(node);
     if (node.tagName === 'IMG') {
       pendingImgElements.add(node);
       if (!node.complete) {
         node.addEventListener('load', () => {
           pendingImgElements.add(node);
-          scheduleAssetFlush(120);
+          scheduleAssetFlush(16);
         }, { once: true });
       }
     }
@@ -210,32 +230,40 @@
     const limit = Math.min(descendants.length, maxDescendants);
     for (let i = 0; i < limit; i++) {
       const child = descendants[i];
-      pendingDynamicElements.add(child);
+      targetSet.add(child);
       if (child.tagName === 'IMG') pendingImgElements.add(child);
     }
   }
 
+  const WATCHED_DYNAMIC_ATTRS = [
+    'style', 'class', 'hidden', 'open', 'aria-expanded', 'aria-hidden',
+    'data-state', 'data-open', 'data-visible', 'data-active', 'inert',
+  ];
+  const FULL_SUBTREE_ATTRS = new Set(['hidden', 'open', 'aria-hidden', 'inert']);
+
   function observeRootMutations(rootNode) {
     const observer = new MutationObserver((mutations) => {
       if (!state.applied) return;
+      let sawInteractive = false;
       for (const m of mutations) {
         if (m.type === 'childList') {
           for (const added of m.addedNodes) {
-            collectSubtreeCandidates(added, 2000);
+            collectSubtreeCandidates(added, 2000, pendingLiveElements);
+            if (added && added.nodeType === 1) sawInteractive = true;
           }
         } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
-          // Also scan descendants when a parent container toggles class/style/hidden to reveal content.
-          const descCap = m.attributeName === 'hidden' ? 2000 : 300;
-          collectSubtreeCandidates(m.target, descCap);
+          const descCap = FULL_SUBTREE_ATTRS.has(m.attributeName) ? 2000 : 600;
+          collectSubtreeCandidates(m.target, descCap, pendingLiveElements);
+          if (m.attributeName !== 'style') sawInteractive = true;
         }
       }
-      scheduleAssetFlush(120);
+      scheduleAssetFlush(sawInteractive ? 16 : 60);
     });
     observer.observe(rootNode, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['style', 'class', 'hidden'],
+      attributeFilter: WATCHED_DYNAMIC_ATTRS,
     });
     return observer;
   }
@@ -264,9 +292,81 @@
     return chain;
   }
 
-  function restyleInteractionElements(elements) {
+  const MENU_CONTAINER_RE = /\b(?:menu|nav|drop|cat|header|mega|toolbar|tab)\b/i;
+  const MENU_SUBTREE_SELECTOR =
+    '[role="menu"],[role="listbox"],[role="dialog"],[popover],[class*="menu" i],[class*="drop" i],[class*="sub" i],[class*="pop" i],[class*="tooltip" i]';
+
+  function addSubtreeBounded(rootEl, outSet, imgList, maxNodes = 400) {
+    if (!rootEl || rootEl.nodeType !== 1 || outSet.size >= maxNodes) return;
+    if (!outSet.has(rootEl)) {
+      outSet.add(rootEl);
+      if (rootEl.tagName === 'IMG') imgList.push(rootEl);
+    }
+    if (typeof rootEl.querySelectorAll !== 'function') return;
+    const desc = rootEl.querySelectorAll('*');
+    for (let i = 0; i < desc.length && outSet.size < maxNodes; i++) {
+      const ch = desc[i];
+      if (!outSet.has(ch)) {
+        outSet.add(ch);
+        if (ch.tagName === 'IMG') imgList.push(ch);
+      }
+    }
+  }
+
+  function collectInteractionTargets(startNode, includeSubtrees = false) {
+    const chain = collectInteractionChain(startNode, 6);
+    if (!includeSubtrees) return { elements: chain, images: [] };
+
+    const outSet = new Set(chain);
+    const imgList = [];
+    const maxNodes = 450;
+
+    // Follow aria-controls / aria-owns / popovertarget links to popovers or dropdown menus.
+    for (let i = 0; i < Math.min(chain.length, 3) && outSet.size < maxNodes; i++) {
+      const el = chain[i];
+      if (el.tagName === 'IMG') imgList.push(el);
+      if (typeof el.getAttribute === 'function') {
+        for (const refAttr of ['aria-controls', 'aria-owns', 'popovertarget']) {
+          const id = el.getAttribute(refAttr);
+          if (!id) continue;
+          const refEl = document.getElementById(id.trim());
+          if (refEl) addSubtreeBounded(refEl, outSet, imgList, maxNodes);
+        }
+      }
+    }
+
+    // Also inspect small hovered wrappers (e.g. li:hover > .dropdown) and visible submenu descendants.
+    for (let i = 0; i < Math.min(chain.length, 3) && outSet.size < maxNodes; i++) {
+      const el = chain[i];
+      if (el.tagName === 'MAIN') continue;
+      if (el.childElementCount <= 80 && el.querySelectorAll) {
+        const descCount = el.querySelectorAll('*').length;
+        if (descCount > 0 && descCount <= 400) {
+          addSubtreeBounded(el, outSet, imgList, maxNodes);
+          continue;
+        }
+      }
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (el.querySelectorAll && (el.tagName === 'LI' || el.tagName === 'NAV' || el.tagName === 'HEADER' || MENU_CONTAINER_RE.test(cls))) {
+        const menus = el.querySelectorAll(MENU_SUBTREE_SELECTOR);
+        for (let j = 0; j < menus.length && outSet.size < maxNodes; j++) {
+          const m = menus[j];
+          if (window.getComputedStyle(m).display !== 'none') {
+            addSubtreeBounded(m, outSet, imgList, maxNodes);
+          }
+        }
+      }
+    }
+
+    return { elements: Array.from(outSet), images: imgList };
+  }
+
+  function restyleInteractionElements(elements, images = null) {
     if (!state.applied || !document.body || !elements || elements.length === 0) return;
     themeApi.applyDynamicStyles(window, document, elements);
+    if (images && images.length > 0) {
+      themeApi.markMonochromeLogos(window, document, images);
+    }
     if (bgObserver) bgObserver.takeRecords();
     for (const obs of shadowObservers.values()) obs.takeRecords();
   }
@@ -286,8 +386,7 @@
     }, 80);
   }
 
-  // Catch cross-origin :hover / :focus / :focus-within / transition color flips (e.g. light
-  // table rows or search bars whose stylesheet rules cannot be read via sheet.cssRules).
+  // Catch cross-origin :hover / :focus / :focus-within / popover / CSS-hover dropdown menus immediately.
   function hookInteractionRestyle() {
     if (interactionHooked) return;
     interactionHooked = true;
@@ -300,7 +399,8 @@
         : e.target;
       if (target === lastHoverEl) return;
       lastHoverEl = target;
-      restyleInteractionElements(collectInteractionChain(target, 6));
+      const { elements, images } = collectInteractionTargets(target, true);
+      restyleInteractionElements(elements, images);
     }, { capture: true, passive: true });
 
     document.addEventListener('pointerout', (e) => {
@@ -316,7 +416,8 @@
       const target = typeof e.composedPath === 'function' && e.composedPath()[0]?.nodeType === 1
         ? e.composedPath()[0]
         : e.target;
-      restyleInteractionElements(collectInteractionChain(target, 6));
+      const { elements, images } = collectInteractionTargets(target, true);
+      restyleInteractionElements(elements, images);
     }, { capture: true, passive: true });
 
     document.addEventListener('focusout', (e) => {
@@ -325,6 +426,14 @@
         ? e.composedPath()[0]
         : e.target;
       scheduleLeaveRestyle(collectInteractionChain(target, 6));
+    }, { capture: true, passive: true });
+
+    document.addEventListener('toggle', (e) => {
+      if (!state.applied || !e.target || e.target.nodeType !== 1) return;
+      const outSet = new Set();
+      const imgList = [];
+      addSubtreeBounded(e.target, outSet, imgList, 600);
+      restyleInteractionElements(Array.from(outSet), imgList);
     }, { capture: true, passive: true });
 
     document.addEventListener('transitionend', (e) => {
@@ -390,7 +499,7 @@
       fullScanDone = true;
       themeApi.applyDynamicStyles(window, document, null, (remaining) => {
         for (let i = 0; i < remaining.length; i++) {
-          pendingDynamicElements.add(remaining[i]);
+          pendingInitialElements.add(remaining[i]);
         }
         scheduleAssetFlush(16);
       });
