@@ -77,6 +77,25 @@ npm run icons
 └── tests/                        # Node.js unit tests
 ```
 
+## Chrome Web Store Publishing To-Do
+
+Tracking issue (includes copy-paste store description, permission justifications, and privacy policy draft): [#1 — Publish AutoDark to the Chrome Web Store](https://github.com/danprav04/dark-mode-extension/issues/1).
+
+Build the clean Chrome Web Store package with:
+
+```bash
+npm run pack:cws
+```
+
+This creates `dist-cws/autodark-<version>-cws.zip` with the CWS listing name (`AutoDark: Probe-First Dark Mode`), normalized `file:///*` match pattern, and without `update_url`, `_metadata/`, or `rules/pdf-utf8-title.json` / `declarativeNetRequestWithHostAccess` (kept intact in GitHub/CRX releases). **Do not** upload the GitHub Release ZIP to the Chrome Web Store.
+
+- [ ] Unzip `dist-cws/autodark-1.0.0-cws.zip` and smoke-test via **Load unpacked** in `chrome://extensions`
+- [ ] Enable 2-Step Verification, register at the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole) (one-time $5 USD fee), verify contact email, and complete the EU DSA trader declaration
+- [ ] Host a public Privacy Policy URL (draft in [issue #1](https://github.com/danprav04/dark-mode-extension/issues/1))
+- [ ] Upload `dist-cws/autodark-1.0.0-cws.zip` and assets from `store-assets/` (`store-icon-128.png`, `screenshot-01`–`05`, `promo-small-440x280.png`, optional `promo-marquee-1400x560.png`)
+- [ ] Complete **Store Listing**, **Privacy Practices** (single purpose, permission justifications, Limited Use certifications, remote code = No), and **Distribution**, then submit for review
+- [ ] Optional repo hygiene: change `file://*/*` to `file:///*` in source `manifest.json`, add `_metadata/` (and `dist-cws/`) to `.gitignore`, and consider replacing static `svg.innerHTML` in `src/content/theme.js` with `createElementNS`
+
 ## License
 
 MIT
