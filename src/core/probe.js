@@ -350,17 +350,114 @@
     return result;
   }
 
+  function isModalSemanticElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'DIALOG') return true;
+    if (typeof el.getAttribute !== 'function') return false;
+    const role = (el.getAttribute('role') || '').trim().toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog') return true;
+    const ariaModal = (el.getAttribute('aria-modal') || '').trim().toLowerCase();
+    return ariaModal === 'true';
+  }
+
+  function hasModalSemanticAncestor(el, maxDepth = 24) {
+    let curr = el;
+    let steps = 0;
+    while (curr && steps < maxDepth) {
+      const tag = curr.tagName ? curr.tagName.toUpperCase() : '';
+      if (tag === 'HTML' || tag === 'BODY') return false;
+      if (isModalSemanticElement(curr)) return true;
+      if (curr.parentElement) {
+        curr = curr.parentElement;
+      } else if (typeof curr.getRootNode === 'function') {
+        const rn = curr.getRootNode();
+        curr = rn && rn.host ? rn.host : null;
+      } else {
+        curr = null;
+      }
+      steps++;
+    }
+    return false;
+  }
+
+  function coversMostOfViewport(el, vw, vh) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width >= vw * 0.72 && rect.height >= vh * 0.72;
+  }
+
+  /**
+   * Detects modal/dialog/lightbox/file-viewer overlays in a front-to-back elementsFromPoint stack
+   * so dark preview scrims (e.g. OneDrive/SharePoint PDF viewer) never make a light page look dark.
+   * Returns { cutIndex, isFullOverlay } where indices 0..cutIndex belong to the overlay layer.
+   */
+  function findOverlayCut(stack, win, vw, vh, rootBgLum) {
+    let cutIndex = -1;
+    let isFullOverlay = false;
+
+    for (let i = 0; i < stack.length; i++) {
+      const el = stack[i];
+      if (!el || el.nodeType !== 1) continue;
+      const tag = el.tagName ? el.tagName.toUpperCase() : '';
+      if (tag === 'HTML' || tag === 'BODY') break;
+
+      const full = coversMostOfViewport(el, vw, vh);
+      if (isModalSemanticElement(el)) {
+        cutIndex = i;
+        if (full) isFullOverlay = true;
+        continue;
+      }
+
+      if (!full) continue;
+      const style = win.getComputedStyle(el);
+      if (!style || style.display === 'none' || style.visibility === 'hidden') continue;
+      if (parseFloat(style.opacity || '1') < 0.15) continue;
+
+      const pos = style.position || 'static';
+      if (pos !== 'fixed' && pos !== 'absolute') continue;
+
+      const z = parseInt(style.zIndex, 10);
+      const highZ = Number.isFinite(z) && z >= 100;
+      const layer = resolveLayerColor(style);
+      const hasDeeperContent = stack.slice(i + 1).some((below) => {
+        if (!below || below.nodeType !== 1) return false;
+        const bt = below.tagName ? below.tagName.toUpperCase() : '';
+        return bt !== 'HTML' && bt !== 'BODY';
+      });
+      const hasBackdropTarget = hasDeeperContent || rootBgLum > STRONG_LIGHT_BG_THRESHOLD;
+
+      const isTranslucentScrim =
+        Boolean(layer && layer.a >= 0.12 && layer.a < 0.96) &&
+        (pos === 'fixed' || highZ) &&
+        hasBackdropTarget;
+      const isOpaqueHighZOverlay =
+        pos === 'fixed' &&
+        highZ &&
+        hasBackdropTarget;
+
+      if (isTranslucentScrim || isOpaqueHighZOverlay) {
+        cutIndex = i;
+        isFullOverlay = true;
+      }
+    }
+
+    return { cutIndex, isFullOverlay };
+  }
+
   function sampleViewportBackgrounds(win, doc, rootBg) {
     const width = win.innerWidth || doc.documentElement.clientWidth || 0;
     const height = win.innerHeight || doc.documentElement.clientHeight || 0;
     if (width < 40 || height < 40 || typeof doc.elementsFromPoint !== 'function') {
-      return { colors: [], lums: [], darkRatio: 0 };
+      return { colors: [], lums: [], darkRatio: 0, hasModalOverlay: false };
     }
 
+    const rootBgLum = colorApi.luminance(rootBg);
     const xs = [0.14, 0.32, 0.5, 0.68, 0.86];
     const ys = [0.18, 0.35, 0.52, 0.69, 0.86];
     const colors = [];
     const lums = [];
+    let fullOverlayPoints = 0;
 
     for (const fy of ys) {
       for (const fx of xs) {
@@ -369,10 +466,14 @@
         const stack = deepElementsFromPoint(doc, x, y);
         if (!stack || stack.length === 0) continue;
 
+        const { cutIndex, isFullOverlay } = findOverlayCut(stack, win, width, height, rootBgLum);
+        if (isFullOverlay) fullOverlayPoints++;
+
         let skippedPhoto = false;
         const layers = [];
 
-        for (const el of stack) {
+        for (let i = cutIndex + 1; i < stack.length; i++) {
+          const el = stack[i];
           if (!el || el.nodeType !== 1) continue;
           const tag = el.tagName.toUpperCase();
           if (tag === 'HTML' || tag === 'BODY') break;
@@ -413,7 +514,7 @@
     }
 
     if (lums.length === 0) {
-      return { colors: [], lums: [], darkRatio: 0 };
+      return { colors: [], lums: [], darkRatio: 0, hasModalOverlay: fullOverlayPoints >= 3 };
     }
 
     const darkCount = lums.filter((l) => l < DARK_BG_THRESHOLD).length;
@@ -421,6 +522,7 @@
       colors,
       lums,
       darkRatio: darkCount / lums.length,
+      hasModalOverlay: fullOverlayPoints >= 3,
     };
   }
 
@@ -463,11 +565,40 @@
     return false;
   }
 
-  function collectTextSamplesFromList(nodes, win, vh, vw, colors, lums, maxInspect, maxSamples) {
+  function isInsideFixedHighZOverlay(el, win, vw, vh, maxDepth = 18) {
+    let curr = el;
+    let steps = 0;
+    while (curr && steps < maxDepth) {
+      const tag = curr.tagName ? curr.tagName.toUpperCase() : '';
+      if (tag === 'HTML' || tag === 'BODY') return false;
+      const style = win.getComputedStyle(curr);
+      if (style && style.position === 'fixed') {
+        const z = parseInt(style.zIndex, 10);
+        if (Number.isFinite(z) && z >= 100 && coversMostOfViewport(curr, vw, vh)) {
+          return true;
+        }
+      }
+      if (curr.parentElement) {
+        curr = curr.parentElement;
+      } else if (typeof curr.getRootNode === 'function') {
+        const rn = curr.getRootNode();
+        curr = rn && rn.host ? rn.host : null;
+      } else {
+        curr = null;
+      }
+      steps++;
+    }
+    return false;
+  }
+
+  function collectTextSamplesFromList(nodes, win, vh, vw, colors, lums, maxInspect, maxSamples, skipOverlays = false) {
     const limit = Math.min(nodes.length, maxInspect);
     for (let i = 0; i < limit && lums.length < maxSamples; i++) {
       const el = nodes[i];
       if (!hasDirectText(el)) continue;
+      if (skipOverlays && (hasModalSemanticAncestor(el) || isInsideFixedHighZOverlay(el, win, vw, vh))) {
+        continue;
+      }
 
       const rect = el.getBoundingClientRect();
       if (rect.width < 12 || rect.height < 8) continue;
@@ -486,7 +617,7 @@
   }
 
   /** Prioritizes primary reading content (<main>, <article>, headings, paragraphs) over navbar links. */
-  function sampleTextColors(win, doc) {
+  function sampleTextColors(win, doc, skipOverlays = false) {
     const body = doc.body;
     if (!body || typeof body.querySelectorAll !== 'function') {
       return { colors: [], lums: [] };
@@ -498,11 +629,11 @@
     const lums = [];
 
     const primaryNodes = body.querySelectorAll('main p, article p, main h1, main h2, article h1, article h2, p, h1, h2, h3');
-    collectTextSamplesFromList(primaryNodes, win, vh, vw, colors, lums, 120, 24);
+    collectTextSamplesFromList(primaryNodes, win, vh, vw, colors, lums, 120, 24, skipOverlays);
 
     if (lums.length < 10) {
       const secondaryNodes = body.querySelectorAll('li, td, label, span, div, a');
-      collectTextSamplesFromList(secondaryNodes, win, vh, vw, colors, lums, 120, 24);
+      collectTextSamplesFromList(secondaryNodes, win, vh, vw, colors, lums, 120, 24, skipOverlays);
     }
 
     // Peek inside a few open Shadow DOM hosts when main document text is sparse.
@@ -513,7 +644,7 @@
         const sr = hosts[i].shadowRoot;
         if (!sr || typeof sr.querySelectorAll !== 'function') continue;
         const inner = sr.querySelectorAll('p, h1, h2, h3, span, div');
-        collectTextSamplesFromList(inner, win, vh, vw, colors, lums, 40, 24);
+        collectTextSamplesFromList(inner, win, vh, vw, colors, lums, 40, 24, skipOverlays);
       }
     }
 
@@ -562,7 +693,7 @@
       const rootBgLum = colorApi.luminance(rootBg);
 
       const vp = sampleViewportBackgrounds(win, doc, rootBg);
-      const txt = sampleTextColors(win, doc);
+      const txt = sampleTextColors(win, doc, Boolean(vp.hasModalOverlay));
       const mainArticleLight = vp.darkRatio >= 0.55 ? detectLightArticleBelowFold(win, doc) : false;
 
       const repBg = vp.colors.length >= 3 ? representativeColor(vp.colors, rootBg) : rootBg;
@@ -573,6 +704,7 @@
         viewportMedianLum: vp.lums.length > 0 ? colorApi.median(vp.lums) : null,
         viewportDarkRatio: vp.darkRatio,
         viewportSamples: vp.lums.length,
+        hasModalOverlay: Boolean(vp.hasModalOverlay),
         textMedianLum: txt.lums.length > 0 ? colorApi.median(txt.lums) : null,
         textSamples: txt.lums.length,
         mainArticleLight,
@@ -606,6 +738,8 @@
     const verdict = evaluateSignals(signals);
     return {
       ...verdict,
+      rootBgLum: round(signals.rootBgLum),
+      hasModalOverlay: Boolean(signals.hasModalOverlay),
       rootIsTransparent: signals.rootIsTransparent,
       themeAttr: signals.themeAttr,
       colorScheme: signals.colorScheme,

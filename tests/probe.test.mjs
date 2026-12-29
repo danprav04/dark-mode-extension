@@ -275,4 +275,100 @@ describe('detectThemeAttribute & collectDomSignals idempotency', () => {
     assert.equal(revealedAttrs['data-autodark-ready'], 'darkened');
     assert.equal(revealedAttrs['data-autodark'], 'on');
   });
+
+  it('ignores translucent dark modal scrims and high-z-index viewers (e.g. OneDrive PDF preview) while preserving dark app shells', () => {
+    function makeOverlayEl(tag, styles, attrs = {}, rect = { width: 1280, height: 720, top: 0, left: 0, right: 1280, bottom: 720 }, text = '') {
+      const m = new Map(Object.entries(attrs));
+      return {
+        nodeType: 1,
+        tagName: tag,
+        parentElement: null,
+        childNodes: text ? [{ nodeType: 3, nodeValue: text }] : [],
+        hasAttribute: (k) => m.has(k),
+        getAttribute: (k) => m.get(k) ?? null,
+        setAttribute: (k, v) => m.set(k, String(v)),
+        removeAttribute: (k) => m.delete(k),
+        classList: [],
+        getBoundingClientRect: () => rect,
+        _styles: {
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          position: 'static',
+          zIndex: 'auto',
+          backgroundColor: 'rgba(0, 0, 0, 0)',
+          backgroundImage: 'none',
+          color: 'rgb(17, 17, 17)',
+          colorScheme: 'normal',
+          ...styles,
+        },
+      };
+    }
+
+    // Case 1: OneDrive translucent dark viewer over a light SharePoint list, with white toolbar text inside modal.
+    const html1 = makeOverlayEl('HTML', { backgroundColor: 'rgb(255, 255, 255)', colorScheme: 'light' }, { 'data-autodark-ready': 'darkened' });
+    const body1 = makeOverlayEl('BODY', { backgroundColor: 'rgb(255, 255, 255)' });
+    const listRow = makeOverlayEl('DIV', { backgroundColor: 'rgb(255, 255, 255)', color: 'rgb(32, 31, 30)' }, {}, undefined, 'Rivka Avital');
+    const scrim = makeOverlayEl('DIV', { position: 'fixed', zIndex: '1000', backgroundColor: 'rgba(32, 31, 30, 0.9)' });
+    const viewerBox = makeOverlayEl('DIV', { backgroundColor: 'rgb(26, 26, 26)' }, { role: 'dialog', 'aria-modal': 'true' });
+    const viewerLabel = makeOverlayEl('SPAN', { color: 'rgb(255, 255, 255)' }, {}, { width: 120, height: 24, top: 20, left: 20, right: 140, bottom: 44 }, 'Table of contents');
+    const pdfCanvas = makeOverlayEl('CANVAS', {});
+    listRow.parentElement = body1;
+    scrim.parentElement = body1;
+    viewerBox.parentElement = scrim;
+    viewerLabel.parentElement = viewerBox;
+    pdfCanvas.parentElement = viewerBox;
+    body1.querySelectorAll = (sel) => (sel.startsWith('main ') ? [viewerLabel] : sel === '*' ? [] : [listRow, viewerLabel]);
+
+    const doc1 = {
+      documentElement: html1,
+      body: body1,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      elementsFromPoint: () => [pdfCanvas, viewerBox, scrim, listRow, body1, html1],
+    };
+    const win1 = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      matchMedia: () => ({ matches: false }),
+      getComputedStyle: (el) => el._styles,
+    };
+
+    const verdict1 = probe.probeDocument(win1, doc1);
+    assert.equal(verdict1.isDark, false);
+    assert.equal(verdict1.hasModalOverlay, true);
+    assert.equal(verdict1.bgHex, '#ffffff');
+    assert.equal(verdict1.textHex, '#201f1e');
+
+    // Case 2: Opaque fixed high-z-index viewer (no ARIA role) over light root.
+    const html2 = makeOverlayEl('HTML', { backgroundColor: 'rgb(255, 255, 255)' }, { 'data-autodark-ready': 'darkened' });
+    const body2 = makeOverlayEl('BODY', { backgroundColor: 'rgba(0, 0, 0, 0)' });
+    const opaqueViewer = makeOverlayEl('DIV', { position: 'fixed', zIndex: '10000', backgroundColor: 'rgb(20, 20, 22)' });
+    const doc2 = {
+      documentElement: html2,
+      body: body2,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      elementsFromPoint: () => [opaqueViewer, body2, html2],
+    };
+    const verdict2 = probe.probeDocument(win1, doc2);
+    assert.equal(verdict2.isDark, false);
+    assert.equal(verdict2.hasModalOverlay, true);
+
+    // Case 3: Real opaque dark SPA app shell (z-index: 0, non-dialog) on white body stays native-dark.
+    const html3 = makeOverlayEl('HTML', { backgroundColor: 'rgb(255, 255, 255)' }, { 'data-autodark-ready': 'darkened' });
+    const body3 = makeOverlayEl('BODY', { backgroundColor: 'rgba(0, 0, 0, 0)' });
+    const appShell = makeOverlayEl('DIV', { position: 'fixed', zIndex: '0', backgroundColor: 'rgb(24, 24, 27)' });
+    body3.querySelectorAll = () => [];
+    const doc3 = {
+      documentElement: html3,
+      body: body3,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      elementsFromPoint: () => [appShell, body3, html3],
+    };
+    const verdict3 = probe.probeDocument(win1, doc3);
+    assert.equal(verdict3.isDark, true);
+    assert.equal(verdict3.hasModalOverlay, false);
+  });
 });

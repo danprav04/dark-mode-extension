@@ -800,6 +800,27 @@
     const verdict = runProbe();
     if (!verdict) return;
 
+    // Never let a dark modal/lightbox/file-preview overlay (e.g. OneDrive PDF viewer)
+    // flip a light website back to native-dark or poison the host cache.
+    const modalProtected =
+      verdict.isDark &&
+      verdict.hasModalOverlay &&
+      verdict.themeAttr !== 'dark' &&
+      verdict.colorScheme !== 'dark';
+
+    if (modalProtected) {
+      if (state.applied && state.status === 'darkened') {
+        finishReveal('darkened');
+        return;
+      }
+      if (typeof verdict.rootBgLum === 'number' && verdict.rootBgLum > 0.5) {
+        enableTheme('darkened', { fillRootBg: verdict.rootIsTransparent });
+        return;
+      }
+      disableTheme('native-dark');
+      return;
+    }
+
     persistProbeCache(state.host, verdict);
 
     if (verdict.isDark) {
