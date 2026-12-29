@@ -23,6 +23,8 @@
   const UNSUPPORTED_HOSTS = new Set([
     'chromewebstore.google.com',
   ]);
+  const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+  const PROBE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
   function clampNumber(value, min, max, fallback) {
     const n = Number(value);
@@ -253,6 +255,64 @@
     return keys.length > 0 && keys.some((k) => allowedKeys.has(k));
   }
 
+  /**
+   * Converts a normalized AutoDark host or wildcard rule into Chrome MV3 match patterns.
+   * Returns [] for unsupported targets (such as IPv6 literals).
+   */
+  function hostPatternToMatchPatterns(input) {
+    const normalized = normalizeHostname(input, { allowWildcard: true });
+    if (!normalized) return [];
+    const isWildcard = normalized.startsWith('*.');
+    const base = isWildcard ? normalized.slice(2) : normalized;
+    if (!base || base.startsWith('[') || base.includes(':')) return [];
+    if (IPV4_RE.test(base)) {
+      return [`*://${base}/*`];
+    }
+    if (isWildcard) {
+      return [`*://*.${base}/*`];
+    }
+    if (!base.includes('.')) {
+      return [`*://${base}/*`];
+    }
+    return [`*://${base}/*`, `*://www.${base}/*`];
+  }
+
+  /**
+   * Computes sorted, deduplicated excludeMatches for the browser-level anti-flash CSS script.
+   * Excludes explicit user exceptions and non-expired cached native-dark sites (unless forced dark).
+   */
+  function buildAntiFlashExcludeMatches(settings, probeCache = {}, now = Date.now()) {
+    const clean = sanitizeSettings(settings);
+    const seen = new Set();
+    const out = [];
+
+    const add = (hostOrPattern) => {
+      for (const pat of hostPatternToMatchPatterns(hostOrPattern)) {
+        if (!seen.has(pat)) {
+          seen.add(pat);
+          out.push(pat);
+        }
+      }
+    };
+
+    for (const exc of clean.exceptions) {
+      add(exc);
+    }
+
+    if (probeCache && typeof probeCache === 'object') {
+      for (const [host, entry] of Object.entries(probeCache)) {
+        if (!entry || entry.isDark !== true) continue;
+        if (typeof entry.ts === 'number' && now - entry.ts > PROBE_CACHE_TTL_MS) continue;
+        const cleanHost = normalizeHostname(host, { allowWildcard: false });
+        if (!cleanHost) continue;
+        if (getSiteMode(clean, cleanHost) !== 'auto') continue;
+        add(cleanHost);
+      }
+    }
+
+    return out.sort((a, b) => a.localeCompare(b));
+  }
+
   const api = {
     DEFAULT_SETTINGS,
     LIMITS,
@@ -266,6 +326,8 @@
     setSiteMode,
     toggleSiteException,
     hasValidImportShape,
+    hostPatternToMatchPatterns,
+    buildAntiFlashExcludeMatches,
   };
 
   root.AutoDarkSettings = api;

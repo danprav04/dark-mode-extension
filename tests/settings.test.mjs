@@ -107,3 +107,46 @@ describe('pattern matching & site mode rules', () => {
     assert.equal(s.warmth, 40);
   });
 });
+
+describe('anti-flash match pattern builders', () => {
+  it('converts hosts, wildcards, localhost, and IPs to valid MV3 match patterns', () => {
+    assert.deepEqual(settingsApi.hostPatternToMatchPatterns('example.com'), [
+      '*://example.com/*',
+      '*://www.example.com/*',
+    ]);
+    assert.deepEqual(settingsApi.hostPatternToMatchPatterns('www.example.com'), [
+      '*://example.com/*',
+      '*://www.example.com/*',
+    ]);
+    assert.deepEqual(settingsApi.hostPatternToMatchPatterns('*.example.com'), [
+      '*://*.example.com/*',
+    ]);
+    assert.deepEqual(settingsApi.hostPatternToMatchPatterns('localhost'), ['*://localhost/*']);
+    assert.deepEqual(settingsApi.hostPatternToMatchPatterns('127.0.0.1'), ['*://127.0.0.1/*']);
+    assert.deepEqual(settingsApi.hostPatternToMatchPatterns('[::1]'), []);
+  });
+
+  it('excludes exceptions and fresh cached native-dark hosts while honoring forceDark', () => {
+    const now = 1_700_000_000_000;
+    const settings = settingsApi.sanitizeSettings({
+      exceptions: ['docs.example.com', '*.safe.org'],
+      forceDark: ['forced.dev', '*.override.io'],
+    });
+    const cache = {
+      'github.com': { isDark: true, ts: now - 1000 },
+      'light.com': { isDark: false, ts: now - 1000 },
+      'expired.dark': { isDark: true, ts: now - 8 * 24 * 60 * 60 * 1000 },
+      'forced.dev': { isDark: true, ts: now - 1000 },
+      'app.override.io': { isDark: true, ts: now - 1000 },
+    };
+
+    const excludes = settingsApi.buildAntiFlashExcludeMatches(settings, cache, now);
+    assert.deepEqual(excludes, [
+      '*://*.safe.org/*',
+      '*://docs.example.com/*',
+      '*://github.com/*',
+      '*://www.docs.example.com/*',
+      '*://www.github.com/*',
+    ]);
+  });
+});

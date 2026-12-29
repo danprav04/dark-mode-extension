@@ -21,7 +21,14 @@ const OFF_ICONS = {
   48: '/icons/icon-off-48.png',
 };
 
+const ANTI_FLASH_SCRIPT_ID = 'autodark-anti-flash';
+const ANTI_FLASH_CSS_PATH = 'src/content/anti-flash.css';
+const ANTI_FLASH_MATCHES = ['http://*/*', 'https://*/*'];
+const PROBE_CACHE_KEY = 'autodark:probeCache';
+
 let commandQueue = Promise.resolve();
+let scriptSyncQueue = Promise.resolve();
+let cacheSyncTimer = null;
 
 function applyActionVisuals(target, { icons, title, badgeText, badgeColor }) {
   const iconArgs = target ? { tabId: target, path: icons } : { path: icons };
@@ -118,6 +125,113 @@ function saveSettings(next) {
   });
 }
 
+function getProbeCache() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ [PROBE_CACHE_KEY]: {} }, (raw) => {
+      if (chrome.runtime.lastError || !raw || typeof raw[PROBE_CACHE_KEY] !== 'object') {
+        return resolve({});
+      }
+      resolve(raw[PROBE_CACHE_KEY]);
+    });
+  });
+}
+
+function enqueueScriptSync(fn) {
+  scriptSyncQueue = scriptSyncQueue.then(fn, fn);
+  return scriptSyncQueue;
+}
+
+function arraysEqual(a = [], b = []) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function syncAntiFlashScriptsImpl() {
+  if (!chrome.scripting || typeof chrome.scripting.registerContentScripts !== 'function') return;
+
+  const res = await getSettings();
+  if (!res.ok) return;
+
+  let existing = [];
+  try {
+    existing = await chrome.scripting.getRegisteredContentScripts({ ids: [ANTI_FLASH_SCRIPT_ID] });
+  } catch {
+    existing = [];
+  }
+  const current = existing && existing.length > 0 ? existing[0] : null;
+
+  if (!res.settings.enabled) {
+    if (current) {
+      try {
+        await chrome.scripting.unregisterContentScripts({ ids: [ANTI_FLASH_SCRIPT_ID] });
+      } catch {
+        // Ignore if already unregistered.
+      }
+    }
+    return;
+  }
+
+  const probeCache = await getProbeCache();
+  const excludeMatches = settingsApi.buildAntiFlashExcludeMatches(res.settings, probeCache);
+
+  if (current) {
+    const curMatches = Array.isArray(current.matches) ? [...current.matches].sort() : [];
+    const curExclude = Array.isArray(current.excludeMatches) ? [...current.excludeMatches].sort() : [];
+    const curCss = Array.isArray(current.css) ? current.css : [];
+    const wantMatches = [...ANTI_FLASH_MATCHES].sort();
+    if (
+      arraysEqual(curMatches, wantMatches) &&
+      arraysEqual(curExclude, excludeMatches) &&
+      arraysEqual(curCss, [ANTI_FLASH_CSS_PATH]) &&
+      current.runAt === 'document_start' &&
+      current.allFrames === false &&
+      current.persistAcrossSessions === true
+    ) {
+      return;
+    }
+  }
+
+  const scriptDef = {
+    id: ANTI_FLASH_SCRIPT_ID,
+    matches: ANTI_FLASH_MATCHES,
+    css: [ANTI_FLASH_CSS_PATH],
+    runAt: 'document_start',
+    allFrames: false,
+    persistAcrossSessions: true,
+  };
+  if (excludeMatches.length > 0) {
+    scriptDef.excludeMatches = excludeMatches;
+  }
+
+  try {
+    if (current) {
+      await chrome.scripting.unregisterContentScripts({ ids: [ANTI_FLASH_SCRIPT_ID] });
+    }
+    await chrome.scripting.registerContentScripts([scriptDef]);
+  } catch {
+    // Fallback without dynamic excludeMatches would veil exceptions; never break SW on registration quirks.
+  }
+}
+
+function scheduleAntiFlashSync(delay = 0) {
+  if (delay <= 0) {
+    if (cacheSyncTimer) {
+      clearTimeout(cacheSyncTimer);
+      cacheSyncTimer = null;
+    }
+    void enqueueScriptSync(syncAntiFlashScriptsImpl);
+    return;
+  }
+  if (cacheSyncTimer) clearTimeout(cacheSyncTimer);
+  cacheSyncTimer = setTimeout(() => {
+    cacheSyncTimer = null;
+    void enqueueScriptSync(syncAntiFlashScriptsImpl);
+  }, delay);
+}
+
 function enqueueCommand(fn) {
   commandQueue = commandQueue.then(fn, fn);
   return commandQueue;
@@ -139,11 +253,27 @@ chrome.runtime.onInstalled.addListener(async () => {
   });
   await saveSettings(merged);
   syncGlobalActionVisuals(merged.enabled);
+  scheduleAntiFlashSync(0);
 });
 
+if (chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    scheduleAntiFlashSync(0);
+  });
+}
+
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === 'sync' && changes.enabled) {
-    syncGlobalActionVisuals(Boolean(changes.enabled.newValue));
+  if (areaName === 'sync') {
+    if (changes.enabled) {
+      syncGlobalActionVisuals(Boolean(changes.enabled.newValue));
+    }
+    if (changes.enabled || changes.exceptions || changes.forceDark) {
+      scheduleAntiFlashSync(0);
+    }
+    return;
+  }
+  if (areaName === 'local' && changes[PROBE_CACHE_KEY]) {
+    scheduleAntiFlashSync(250);
   }
 });
 

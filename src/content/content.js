@@ -20,12 +20,23 @@
   const PROBE_CACHE_KEY = 'autodark:probeCache';
   const PROBE_CACHE_MAX = 200;
   const PROBE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const PROBE_CACHE_REFRESH_MS = 6 * 60 * 60 * 1000;
+  const VEIL_FAILSAFE_MS = 450;
+  const VEIL_HARD_CAP_MS = 900;
+  const MICROTASK_BATCH_LIMIT = 600;
+  const MICROTASK_MIN_INTERVAL_MS = 14;
   const THEME_ATTRS = probeApi.THEME_ATTR_NAMES || [
     'data-theme',
     'data-color-mode',
     'data-bs-theme',
   ];
   const WATCHED_ROOT_ATTRS = ['class', 'style', ...THEME_ATTRS];
+  const MODAL_CLASS_RE =
+    /\b(?:modal|dialog|drawer|sheet|popover|overlay|backdrop|cookie|consent|banner|toast|dropdown|tooltip)\b/i;
+  const MODAL_ROLES = new Set(['dialog', 'alertdialog', 'menu', 'listbox']);
+  const URGENT_STYLE_PROPS = new Set([
+    'display', 'visibility', 'opacity', 'background', 'background-color', 'background-image', 'color',
+  ]);
 
   const state = {
     settings: settingsApi.sanitizeSettings(settingsApi.DEFAULT_SETTINGS),
@@ -45,12 +56,22 @@
   let reprobeTimer = null;
   let settledTimer = null;
   let bgThrottleTimer = null;
+  let bgRafId = null;
+  let bgMicrotaskQueued = false;
   let bgTimerDelay = Infinity;
+  let lastMicrotaskFlushTs = 0;
+  let isApplyingDynamic = false;
+  let headRestyleQueued = false;
+  let pendingPriorityElements = new Set();
   let pendingLiveElements = new Set();
   let pendingInitialElements = new Set();
   let pendingImgElements = new Set();
   let domReadyHooked = false;
   let loadHooked = false;
+  let storageReady = false;
+  let earlyRevealed = false;
+  let veilFailsafeTimer = null;
+  let veilHardCapTimer = null;
   let cachedVerdict = null;
   let lastRootStyleSnap = '';
   let printing = false;
@@ -60,6 +81,60 @@
   const pendingLeaveElements = new Set();
   let fullScanDone = false;
   let lastFillRootBg = null;
+
+  function clearVeilTimers() {
+    if (veilFailsafeTimer) {
+      clearTimeout(veilFailsafeTimer);
+      veilFailsafeTimer = null;
+    }
+    if (veilHardCapTimer) {
+      clearTimeout(veilHardCapTimer);
+      veilHardCapTimer = null;
+    }
+  }
+
+  function finishReveal(status) {
+    clearVeilTimers();
+    themeApi.setReadyState(document, status);
+  }
+
+  function isModalOrOverlay(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'DIALOG') return true;
+    if (typeof el.getAttribute === 'function') {
+      const role = (el.getAttribute('role') || '').toLowerCase();
+      if (MODAL_ROLES.has(role)) return true;
+      if (el.hasAttribute('aria-modal') || el.hasAttribute('popover')) return true;
+    }
+    const cls = typeof el.className === 'string' ? el.className : '';
+    return cls.length > 0 && MODAL_CLASS_RE.test(cls);
+  }
+
+  function extractUrgentStyleMap(styleStr) {
+    const out = new Map();
+    if (!styleStr || typeof styleStr !== 'string') return out;
+    const parts = styleStr.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const colon = parts[i].indexOf(':');
+      if (colon === -1) continue;
+      const prop = parts[i].slice(0, colon).trim().toLowerCase();
+      if (URGENT_STYLE_PROPS.has(prop)) {
+        out.set(prop, parts[i].slice(colon + 1).trim());
+      }
+    }
+    return out;
+  }
+
+  function styleDiffIsUrgent(oldVal, newVal) {
+    const oldMap = extractUrgentStyleMap(oldVal || '');
+    const newMap = extractUrgentStyleMap(newVal || '');
+    if (oldMap.size !== newMap.size) return true;
+    for (const [prop, val] of newMap.entries()) {
+      if (oldMap.get(prop) !== val) return true;
+    }
+    return false;
+  }
 
   function isPdfDocument() {
     return Boolean(document.contentType && PDF_MIME_RE.test(document.contentType));
@@ -117,9 +192,21 @@
         if (chrome.runtime.lastError) return;
         const map = raw && typeof raw[PROBE_CACHE_KEY] === 'object' ? { ...raw[PROBE_CACHE_KEY] } : {};
         const now = Date.now();
+        const existing = map[host];
+        const nextIsDark = Boolean(verdict.isDark);
+        const nextTransparent = Boolean(verdict.rootIsTransparent);
+        if (
+          existing &&
+          existing.isDark === nextIsDark &&
+          Boolean(existing.rootIsTransparent) === nextTransparent &&
+          typeof existing.ts === 'number' &&
+          now - existing.ts < PROBE_CACHE_REFRESH_MS
+        ) {
+          return;
+        }
         map[host] = {
-          isDark: Boolean(verdict.isDark),
-          rootIsTransparent: Boolean(verdict.rootIsTransparent),
+          isDark: nextIsDark,
+          rootIsTransparent: nextTransparent,
           ts: now,
         };
         const entries = Object.entries(map)
@@ -155,6 +242,12 @@
       bgThrottleTimer = null;
       bgTimerDelay = Infinity;
     }
+    if (bgRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(bgRafId);
+      bgRafId = null;
+    }
+    bgMicrotaskQueued = false;
+    pendingPriorityElements.clear();
     pendingLiveElements.clear();
     pendingInitialElements.clear();
     pendingImgElements.clear();
@@ -166,50 +259,105 @@
     lastHoverEl = null;
   }
 
-  function flushAssetEnhancements() {
-    bgThrottleTimer = null;
-    bgTimerDelay = Infinity;
+  function drainPendingSet(targetSet, limit) {
+    const picked = [];
+    for (const el of targetSet) {
+      targetSet.delete(el);
+      picked.push(el);
+      if (picked.length >= limit) break;
+    }
+    return picked;
+  }
+
+  function runDynamicBatch(elList, imgList = null) {
     if (!state.applied || !document.body) return;
-
-    // Drain live mutations / newly opened menus BEFORE background initial backlog chunks.
-    const batchLimit = 2000;
-    let elList = null;
-    if (pendingLiveElements.size > 0) {
-      const live = Array.from(pendingLiveElements);
-      elList = live.slice(0, batchLimit);
-      pendingLiveElements = new Set(live.slice(batchLimit));
-    } else if (pendingInitialElements.size > 0) {
-      const backlog = Array.from(pendingInitialElements);
-      elList = backlog.slice(0, batchLimit);
-      pendingInitialElements = new Set(backlog.slice(batchLimit));
-    }
-
-    const imgList = pendingImgElements.size > 0 ? Array.from(pendingImgElements) : null;
-    pendingImgElements.clear();
-
-    if (elList) {
-      themeApi.applyDynamicStyles(window, document, elList);
-      // Discard synchronous style mutations generated by inline !important overrides.
-      if (bgObserver) bgObserver.takeRecords();
-      for (const obs of shadowObservers.values()) obs.takeRecords();
-    }
-    if (imgList) themeApi.markMonochromeLogos(window, document, imgList);
-
-    if (pendingLiveElements.size > 0) {
-      scheduleAssetFlush(16);
-    } else if (pendingInitialElements.size > 0) {
-      scheduleAssetFlush(16);
+    isApplyingDynamic = true;
+    try {
+      if (elList && elList.length > 0) {
+        themeApi.applyDynamicStyles(window, document, elList);
+        // Discard synchronous style mutations generated by inline !important overrides.
+        if (bgObserver) bgObserver.takeRecords();
+        for (const obs of shadowObservers.values()) obs.takeRecords();
+      }
+      if (imgList && imgList.length > 0) {
+        themeApi.markMonochromeLogos(window, document, imgList);
+      }
+    } finally {
+      isApplyingDynamic = false;
     }
   }
 
-  function scheduleAssetFlush(delay = 120) {
+  function scheduleNextFrameFlush() {
+    if (!state.applied) return;
+    if (typeof requestAnimationFrame === 'function' && !document.hidden) {
+      if (bgRafId !== null) return;
+      bgRafId = requestAnimationFrame(() => {
+        bgRafId = null;
+        flushAssetEnhancements({ fromMicrotask: false });
+      });
+      return;
+    }
+    scheduleAssetTimer(16);
+  }
+
+  function scheduleAssetTimer(delay = 16) {
     if (!state.applied) return;
     if (bgThrottleTimer) {
       if (delay >= bgTimerDelay) return;
       clearTimeout(bgThrottleTimer);
     }
     bgTimerDelay = delay;
-    bgThrottleTimer = setTimeout(flushAssetEnhancements, delay);
+    bgThrottleTimer = setTimeout(() => {
+      bgThrottleTimer = null;
+      bgTimerDelay = Infinity;
+      flushAssetEnhancements({ fromMicrotask: false });
+    }, delay);
+  }
+
+  function flushAssetEnhancements({ fromMicrotask = false } = {}) {
+    if (fromMicrotask) {
+      bgMicrotaskQueued = false;
+      lastMicrotaskFlushTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    }
+    if (!state.applied || !document.body) return;
+
+    // Drain priority overlays/modals first, then live mutations, then initial background backlog.
+    const batchLimit = fromMicrotask ? MICROTASK_BATCH_LIMIT : 2000;
+    let elList = null;
+    if (pendingPriorityElements.size > 0) {
+      elList = drainPendingSet(pendingPriorityElements, batchLimit);
+    } else if (pendingLiveElements.size > 0) {
+      elList = drainPendingSet(pendingLiveElements, batchLimit);
+    } else if (pendingInitialElements.size > 0) {
+      elList = drainPendingSet(pendingInitialElements, batchLimit);
+    }
+
+    const imgList = pendingImgElements.size > 0 ? Array.from(pendingImgElements) : null;
+    pendingImgElements.clear();
+
+    runDynamicBatch(elList, imgList);
+
+    if (pendingPriorityElements.size > 0 || pendingLiveElements.size > 0) {
+      scheduleNextFrameFlush();
+    } else if (pendingInitialElements.size > 0) {
+      scheduleAssetTimer(12);
+    }
+  }
+
+  function scheduleAssetFlush(delay = 120) {
+    if (!state.applied) return;
+    if (delay === 0) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (typeof queueMicrotask === 'function' && now - lastMicrotaskFlushTs >= MICROTASK_MIN_INTERVAL_MS) {
+        if (bgMicrotaskQueued) return;
+        bgMicrotaskQueued = true;
+        queueMicrotask(() => flushAssetEnhancements({ fromMicrotask: true }));
+        return;
+      }
+      scheduleNextFrameFlush();
+      return;
+    }
+    scheduleAssetTimer(delay);
   }
 
   function collectSubtreeCandidates(node, maxDescendants = 2000, targetSet = pendingLiveElements) {
@@ -243,27 +391,39 @@
 
   function observeRootMutations(rootNode) {
     const observer = new MutationObserver((mutations) => {
-      if (!state.applied) return;
-      let sawInteractive = false;
+      if (!state.applied || isApplyingDynamic) return;
+      let sawImmediate = false;
       for (const m of mutations) {
         if (m.type === 'childList') {
           for (const added of m.addedNodes) {
-            collectSubtreeCandidates(added, 2000, pendingLiveElements);
-            if (added && added.nodeType === 1) sawInteractive = true;
+            if (!added || added.nodeType !== 1) continue;
+            const isOverlay = isModalOrOverlay(added);
+            const targetSet = isOverlay ? pendingPriorityElements : pendingLiveElements;
+            collectSubtreeCandidates(added, isOverlay ? 600 : 2000, targetSet);
+            sawImmediate = true;
           }
         } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
+          const isOverlay = isModalOrOverlay(m.target);
           const descCap = FULL_SUBTREE_ATTRS.has(m.attributeName) ? 2000 : 600;
-          collectSubtreeCandidates(m.target, descCap, pendingLiveElements);
-          if (m.attributeName !== 'style') sawInteractive = true;
+          const targetSet = isOverlay ? pendingPriorityElements : pendingLiveElements;
+          collectSubtreeCandidates(m.target, descCap, targetSet);
+          if (m.attributeName === 'style') {
+            if (isOverlay || styleDiffIsUrgent(m.oldValue, m.target.getAttribute('style'))) {
+              sawImmediate = true;
+            }
+          } else {
+            sawImmediate = true;
+          }
         }
       }
-      scheduleAssetFlush(sawInteractive ? 16 : 60);
+      scheduleAssetFlush(sawImmediate ? 0 : 60);
     });
     observer.observe(rootNode, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: WATCHED_DYNAMIC_ATTRS,
+      attributeOldValue: true,
     });
     return observer;
   }
@@ -363,12 +523,7 @@
 
   function restyleInteractionElements(elements, images = null) {
     if (!state.applied || !document.body || !elements || elements.length === 0) return;
-    themeApi.applyDynamicStyles(window, document, elements);
-    if (images && images.length > 0) {
-      themeApi.markMonochromeLogos(window, document, images);
-    }
-    if (bgObserver) bgObserver.takeRecords();
-    for (const obs of shadowObservers.values()) obs.takeRecords();
+    runDynamicBatch(elements, images);
   }
 
   function scheduleLeaveRestyle(elements) {
@@ -481,13 +636,15 @@
       state.applied = false;
     }
     state.status = status;
+    finishReveal(status);
     notifyBackground();
   }
 
-  function enableTheme(status, { fillRootBg = false } = {}) {
+  function enableTheme(status, { fillRootBg = false, reveal = Boolean(document.body) } = {}) {
     if (!document.documentElement) return;
     if (state.applied && fullScanDone && state.status === status && lastFillRootBg === fillRootBg) {
       themeApi.rewriteAccessibleStylesheets(document);
+      if (reveal) finishReveal(status);
       return;
     }
     themeApi.setShadowRootListener(observeShadowRoot);
@@ -497,29 +654,63 @@
     lastFillRootBg = fillRootBg;
     if (document.body) {
       fullScanDone = true;
-      themeApi.applyDynamicStyles(window, document, null, (remaining) => {
-        for (let i = 0; i < remaining.length; i++) {
-          pendingInitialElements.add(remaining[i]);
-        }
-        scheduleAssetFlush(16);
-      });
-      themeApi.markMonochromeLogos(window, document);
+      isApplyingDynamic = true;
+      try {
+        themeApi.applyDynamicStyles(window, document, null, (remaining) => {
+          for (let i = 0; i < remaining.length; i++) {
+            pendingInitialElements.add(remaining[i]);
+          }
+          scheduleAssetTimer(12);
+        });
+        themeApi.markMonochromeLogos(window, document);
+      } finally {
+        isApplyingDynamic = false;
+      }
       hookLateLogos();
       startBgObserver();
       hookInteractionRestyle();
+      if (reveal) finishReveal(status);
     }
     notifyBackground();
+  }
+
+  function scheduleMicrotaskFullRestyle() {
+    if (headRestyleQueued || !state.applied || !document.body) return;
+    headRestyleQueued = true;
+    const run = () => {
+      headRestyleQueued = false;
+      if (!state.applied || !document.body) return;
+      isApplyingDynamic = true;
+      try {
+        themeApi.rewriteAccessibleStylesheets(document);
+        themeApi.applyDynamicStyles(window, document, null, (remaining) => {
+          for (let i = 0; i < remaining.length; i++) {
+            pendingInitialElements.add(remaining[i]);
+          }
+          scheduleAssetTimer(12);
+        });
+        if (bgObserver) bgObserver.takeRecords();
+        for (const obs of shadowObservers.values()) obs.takeRecords();
+      } finally {
+        isApplyingDynamic = false;
+      }
+    };
+    if (typeof queueMicrotask === 'function') queueMicrotask(run);
+    else setTimeout(run, 0);
   }
 
   function captureRootStyleSnapshot() {
     const html = document.documentElement;
     if (!html || !window.getComputedStyle) return '';
     const prevRoot = html.getAttribute(probeApi.PROBE_ROOT_ATTR);
+    const prevReady = html.getAttribute(themeApi.READY_ATTR);
     const hadFill = html.hasAttribute(probeApi.PROBE_FILL_ATTR);
     const hadFreeze = html.hasAttribute(themeApi.FREEZE_ATTR);
-    if (prevRoot !== null && !hadFreeze) html.setAttribute(themeApi.FREEZE_ATTR, '1');
+    const needsFreeze = prevRoot !== null || prevReady === null;
+    if (needsFreeze && !hadFreeze) html.setAttribute(themeApi.FREEZE_ATTR, '1');
     if (prevRoot !== null) html.removeAttribute(probeApi.PROBE_ROOT_ATTR);
     if (hadFill) html.removeAttribute(probeApi.PROBE_FILL_ATTR);
+    if (prevReady === null) html.setAttribute(themeApi.READY_ATTR, 'probing');
     try {
       const h = window.getComputedStyle(html);
       const b = document.body ? window.getComputedStyle(document.body) : null;
@@ -527,7 +718,8 @@
     } finally {
       if (prevRoot !== null) html.setAttribute(probeApi.PROBE_ROOT_ATTR, prevRoot);
       if (hadFill) html.setAttribute(probeApi.PROBE_FILL_ATTR, '1');
-      if (prevRoot !== null && !hadFreeze) {
+      if (prevReady === null) html.removeAttribute(themeApi.READY_ATTR);
+      if (needsFreeze && !hadFreeze) {
         if (document.body) void window.getComputedStyle(document.body).backgroundColor;
         html.removeAttribute(themeApi.FREEZE_ATTR);
       }
@@ -581,6 +773,7 @@
       themeApi.applyPdfTheme(document, state.settings);
       state.applied = true;
       state.status = state.siteMode === 'dark' ? 'forced-dark' : 'darkened';
+      finishReveal('pdf');
       notifyBackground();
       return;
     }
@@ -589,14 +782,14 @@
       const fillRootBg = document.body
         ? Boolean((runProbe() || state.probe)?.rootIsTransparent)
         : true;
-      enableTheme('forced-dark', { fillRootBg });
+      enableTheme('forced-dark', { fillRootBg, reveal: Boolean(document.body) });
       return;
     }
 
     // Opportunistic zero-flash apply from local cache ONLY while body isn't ready yet.
     if (!document.body) {
       if (fromCache && cachedVerdict && cachedVerdict.isDark === false) {
-        enableTheme('darkened', { fillRootBg: cachedVerdict.rootIsTransparent });
+        enableTheme('darkened', { fillRootBg: cachedVerdict.rootIsTransparent, reveal: false });
       } else {
         state.status = 'pending';
       }
@@ -690,7 +883,12 @@
             cssAdded = true;
             node.addEventListener('load', () => {
               fullScanDone = false;
-              scheduleReprobe(240);
+              if (state.applied && state.settings.enabled && state.siteMode !== 'light') {
+                scheduleMicrotaskFullRestyle();
+              }
+              if (state.siteMode === 'auto' && state.settings.enabled) {
+                scheduleReprobe(120);
+              }
             }, { once: true });
           } else if (tag === 'META' && (node.getAttribute('name') || '').toLowerCase() === 'theme-color') {
             if (state.applied && !node.hasAttribute('data-autodark-meta')) {
@@ -699,8 +897,9 @@
           }
         }
       }
-      if (cssAdded && state.siteMode === 'auto' && state.settings.enabled) {
-        scheduleReprobe(300);
+      if (cssAdded && state.settings.enabled && state.siteMode !== 'light') {
+        if (state.applied) scheduleMicrotaskFullRestyle();
+        if (state.siteMode === 'auto') scheduleReprobe(140);
       }
     });
     headObserver.observe(document.head, { childList: true });
@@ -751,10 +950,13 @@
       const onReady = () => {
         themeApi.ensureStyleInHead(document);
         startHeadObserver();
-        requestAnimationFrame(() => {
-          startThemeObserver();
-          evaluate();
-        });
+        if (!storageReady) return;
+        if (earlyRevealed) {
+          earlyRevealed = false;
+          fullScanDone = false;
+        }
+        startThemeObserver();
+        evaluate();
       };
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', onReady, { once: true });
@@ -859,19 +1061,46 @@
     });
   }
 
+  function armVeilFailsafes() {
+    if (isPdfDocument()) return;
+    veilFailsafeTimer = setTimeout(() => {
+      veilFailsafeTimer = null;
+      if (!document.documentElement || document.documentElement.hasAttribute(themeApi.READY_ATTR)) return;
+      if (storageReady && document.body) {
+        if (document.readyState === 'loading') earlyRevealed = true;
+        evaluate();
+      }
+    }, VEIL_FAILSAFE_MS);
+
+    veilHardCapTimer = setTimeout(() => {
+      veilHardCapTimer = null;
+      if (!document.documentElement || document.documentElement.hasAttribute(themeApi.READY_ATTR)) return;
+      if (storageReady && document.body) {
+        if (document.readyState === 'loading') earlyRevealed = true;
+        evaluate();
+      }
+      if (!document.documentElement.hasAttribute(themeApi.READY_ATTR)) {
+        themeApi.setReadyState(document, 'timeout');
+      }
+    }, VEIL_HARD_CAP_MS);
+  }
+
   function bootstrap() {
     // Always register message listener first so popup can display "Unsupported" accurately.
     initMessageListener();
 
     if (isUnsupportedDocument()) {
       state.status = 'unsupported';
+      finishReveal('unsupported');
       notifyBackground();
       return;
     }
 
+    armVeilFailsafes();
     initStorageListeners();
     watchColorSchemeMedia();
     watchNavigationAndPrint();
+    if (document.head) startHeadObserver();
 
     const startVersion = settingsVersion;
     const host = settingsApi.extractSiteHost(location.href);
@@ -900,6 +1129,7 @@
         state.settings = settingsApi.sanitizeSettings(rawSettings || settingsApi.DEFAULT_SETTINGS);
       }
       cachedVerdict = cached;
+      storageReady = true;
       evaluate({ fromCache: true });
       if (!isPdfDocument()) {
         ensureDomReadyHooks();

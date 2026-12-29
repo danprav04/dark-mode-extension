@@ -75,6 +75,7 @@
   const STRONG_LIGHT_BG_THRESHOLD = 0.5;
   const PROBE_ROOT_ATTR = 'data-autodark';
   const PROBE_FILL_ATTR = 'data-autodark-fill';
+  const PROBE_READY_ATTR = 'data-autodark-ready';
 
   function round(n, decimals = 3) {
     const f = Math.pow(10, decimals);
@@ -536,16 +537,19 @@
 
   function collectDomSignals(win, doc) {
     const html = doc.documentElement;
-    // Temporarily strip AutoDark's own root attributes (while freezing CSS transitions!)
-    // so re-probes ALWAYS read true un-transitioned site colors without causing flicker.
+    // Temporarily strip AutoDark's own root attributes and mark ready="probing" (while freezing
+    // CSS transitions!) so probes ALWAYS read true un-veiled, un-transitioned site colors.
     const prevRootAttr = html && html.getAttribute ? html.getAttribute(PROBE_ROOT_ATTR) : null;
+    const prevReadyAttr = html && html.getAttribute ? html.getAttribute(PROBE_READY_ATTR) : null;
     const hadFillAttr = Boolean(html && html.hasAttribute && html.hasAttribute(PROBE_FILL_ATTR));
     const hadFreezeAttr = Boolean(html && html.hasAttribute && html.hasAttribute('data-autodark-freeze'));
-    if (prevRootAttr !== null && html) {
-      if (!hadFreezeAttr) html.setAttribute('data-autodark-freeze', '1');
-      html.removeAttribute(PROBE_ROOT_ATTR);
+    const needsFreeze = prevRootAttr !== null || prevReadyAttr === null;
+    if (needsFreeze && html && !hadFreezeAttr) {
+      html.setAttribute('data-autodark-freeze', '1');
     }
+    if (prevRootAttr !== null && html) html.removeAttribute(PROBE_ROOT_ATTR);
     if (hadFillAttr && html) html.removeAttribute(PROBE_FILL_ATTR);
+    if (prevReadyAttr === null && html) html.setAttribute(PROBE_READY_ATTR, 'probing');
 
     try {
       const prefersDark = Boolean(
@@ -588,7 +592,8 @@
     } finally {
       if (prevRootAttr !== null && html) html.setAttribute(PROBE_ROOT_ATTR, prevRootAttr);
       if (hadFillAttr && html) html.setAttribute(PROBE_FILL_ATTR, '1');
-      if (prevRootAttr !== null && !hadFreezeAttr && html) {
+      if (prevReadyAttr === null && html) html.removeAttribute(PROBE_READY_ATTR);
+      if (needsFreeze && !hadFreezeAttr && html) {
         // Flush restored styles while transitions are still frozen so no dark->light->dark animation starts.
         if (doc.body && win.getComputedStyle) void win.getComputedStyle(doc.body).backgroundColor;
         html.removeAttribute('data-autodark-freeze');
@@ -612,6 +617,7 @@
     THEME_ATTR_NAMES,
     PROBE_ROOT_ATTR,
     PROBE_FILL_ATTR,
+    PROBE_READY_ATTR,
     evaluateSignals,
     detectThemeAttribute,
     collectDomSignals,

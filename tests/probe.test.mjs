@@ -229,4 +229,50 @@ describe('detectThemeAttribute & collectDomSignals idempotency', () => {
     assert.equal(htmlAttrs['data-autodark'], 'on');
     assert.equal(htmlAttrs['data-autodark-fill'], '1');
   });
+
+  it('marks data-autodark-ready="probing" while anti-flash veil is active and preserves existing ready state', () => {
+    const freshAttrs = {};
+    const freshDoc = makeDoc(freshAttrs);
+    freshDoc.querySelector = () => null;
+    freshDoc.querySelectorAll = () => [];
+    const seenReadyStates = [];
+    const seenFreezeStates = [];
+    const freshWin = {
+      innerWidth: 1024,
+      innerHeight: 720,
+      matchMedia: () => ({ matches: false }),
+      getComputedStyle: (el) => {
+        const htmlEl = el === freshDoc.documentElement ? el : freshDoc.documentElement;
+        if (el === freshDoc.documentElement) {
+          seenReadyStates.push(el.getAttribute('data-autodark-ready'));
+          seenFreezeStates.push(el.getAttribute('data-autodark-freeze'));
+        }
+        const veiled = !htmlEl.hasAttribute('data-autodark-ready');
+        return {
+          colorScheme: veiled ? 'dark' : 'light',
+          backgroundColor: el === freshDoc.documentElement
+            ? (veiled ? 'rgb(19, 21, 25)' : 'rgb(255, 255, 255)')
+            : 'rgba(0, 0, 0, 0)',
+          backgroundImage: 'none',
+        };
+      },
+    };
+
+    const freshSignals = probe.collectDomSignals(freshWin, freshDoc);
+    assert.equal(freshSignals.colorScheme, 'light');
+    assert.equal(freshSignals.bgHex, '#ffffff');
+    assert.ok(seenReadyStates.includes('probing'));
+    assert.ok(seenFreezeStates.includes('1'));
+    assert.equal(freshDoc.documentElement.hasAttribute('data-autodark-ready'), false);
+    assert.equal(freshDoc.documentElement.hasAttribute('data-autodark-freeze'), false);
+
+    // Already-revealed pages must keep their existing ready attribute untouched.
+    const revealedAttrs = { 'data-autodark-ready': 'darkened', 'data-autodark': 'on' };
+    const revealedDoc = makeDoc(revealedAttrs);
+    revealedDoc.querySelector = () => null;
+    revealedDoc.querySelectorAll = () => [];
+    probe.collectDomSignals(freshWin, revealedDoc);
+    assert.equal(revealedAttrs['data-autodark-ready'], 'darkened');
+    assert.equal(revealedAttrs['data-autodark'], 'on');
+  });
 });

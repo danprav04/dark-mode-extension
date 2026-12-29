@@ -231,6 +231,14 @@
     return null;
   }
 
+  const LIGHT_NAMED_COLOR_PATTERN =
+    'white|whitesmoke|ivory|snow|ghostwhite|aliceblue|beige|linen|cream|lightgray|lightgrey|silver|gainsboro|azure|mintcream|honeydew|lavender|lavenderblush|mistyrose|oldlace|seashell|floralwhite|cornsilk|antiquewhite|blanchedalmond|bisque|papayawhip|lemonchiffon|lightyellow|lightcyan|wheat|moccasin|navajowhite';
+
+  const GRADIENT_COLOR_TOKEN_RE = new RegExp(
+    `(?:rgba?|hsla?|hwb|oklch|oklab|color)\\([^()]+\\)|#[0-9a-f]{3,8}\\b|\\b(?:${LIGHT_NAMED_COLOR_PATTERN})\\b`,
+    'gi',
+  );
+
   /**
    * Rewrites light stops inside CSS linear/radial/conic gradients while leaving dark gradients
    * and url(...) photo layers untouched. Returns null if nothing changed.
@@ -239,20 +247,51 @@
     if (!bgImage || typeof bgImage !== 'string' || !bgImage.includes('gradient(')) {
       return null;
     }
-    const tokenRe =
-      /(?:rgba?|hsla?|hwb|oklch|oklab|color)\([^()]+\)|#[0-9a-f]{3,8}\b|\b(?:white|whitesmoke|ivory|snow|ghostwhite|aliceblue|beige|linen|lightgray|lightgrey|silver)\b/gi;
 
     let changed = false;
-    const rewritten = bgImage.replace(tokenRe, (match) => {
-      const parsed = colorApi.parseColor(match);
-      if (!parsed || (parsed.a ?? 1) < 0.05) return match;
-      const dark = transformBackground(parsed, { isSmallInteractive: false });
-      if (!dark) return match;
-      changed = true;
-      return dark;
-    });
+    let out = '';
+    let idx = 0;
+    const lower = bgImage.toLowerCase();
 
-    return changed ? rewritten : null;
+    while (idx < bgImage.length) {
+      const gPos = lower.indexOf('gradient(', idx);
+      if (gPos === -1) {
+        out += bgImage.slice(idx);
+        break;
+      }
+      const openIdx = gPos + 'gradient'.length;
+      let depth = 0;
+      let closeIdx = -1;
+      for (let i = openIdx; i < bgImage.length; i++) {
+        if (bgImage[i] === '(') depth++;
+        else if (bgImage[i] === ')') {
+          depth--;
+          if (depth === 0) {
+            closeIdx = i;
+            break;
+          }
+        }
+      }
+      if (closeIdx === -1) {
+        out += bgImage.slice(idx);
+        break;
+      }
+
+      out += bgImage.slice(idx, openIdx + 1);
+      const body = bgImage.slice(openIdx + 1, closeIdx);
+      out += body.replace(GRADIENT_COLOR_TOKEN_RE, (match) => {
+        const parsed = colorApi.parseColor(match);
+        if (!parsed || (parsed.a ?? 1) < 0.05) return match;
+        const dark = transformBackground(parsed, { isSmallInteractive: false });
+        if (!dark) return match;
+        changed = true;
+        return dark;
+      });
+      out += ')';
+      idx = closeIdx + 1;
+    }
+
+    return changed ? out : null;
   }
 
   function splitTopLevelCommas(str) {
@@ -279,7 +318,10 @@
    */
   function transformBoxShadow(boxShadow) {
     if (!boxShadow || typeof boxShadow !== 'string' || boxShadow === 'none') return null;
-    const colorRe = /(?:rgba?|hsla?|hwb|oklch|oklab|color)\([^()]+\)|#[0-9a-f]{3,8}\b/gi;
+    const colorRe = new RegExp(
+      `(?:rgba?|hsla?|hwb|oklch|oklab|color)\\([^()]+\\)|#[0-9a-f]{3,8}\\b|\\b(?:${LIGHT_NAMED_COLOR_PATTERN})\\b`,
+      'gi',
+    );
     const shadows = splitTopLevelCommas(boxShadow);
     let changed = false;
 

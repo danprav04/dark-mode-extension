@@ -76,13 +76,34 @@ describe('dynamic HSL palette transformations', () => {
     assert.ok(lightGrad);
     assert.ok(!lightGrad.includes('#ffffff'));
 
+    // Multi-layer gradient + url() must darken the gradient while keeping url() verbatim.
+    const layered = palette.transformGradient(
+      'linear-gradient(180deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.15)), url("https://cdn.example.com/bg.png?c=#ffffff")',
+    );
+    assert.ok(layered);
+    assert.doesNotMatch(layered, /255,\s*255,\s*255/);
+    assert.match(layered, /url\("https:\/\/cdn\.example\.com\/bg\.png\?c=#ffffff"\)/);
+
+    // Extended light named CSS colors (e.g. gainsboro, azure).
+    const namedGrad = palette.transformGradient('linear-gradient(to bottom, gainsboro, transparent)');
+    assert.ok(namedGrad);
+    assert.doesNotMatch(namedGrad, /gainsboro/i);
+
     assert.equal(palette.transformGradient('linear-gradient(180deg, #0b0d17 0%, #141726 100%)'), null);
+    assert.equal(
+      palette.transformGradient('linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.6)), url("photo.jpg")'),
+      null,
+    );
   });
 
   it('darkens light solid box-shadow hairlines while keeping dark drop shadows and colored rings', () => {
     const hairline = palette.transformBoxShadow('inset 0 -1px 0 rgb(218, 220, 224)');
     assert.ok(hairline);
     assert.doesNotMatch(hairline, /218, 220, 224/);
+
+    const namedShadow = palette.transformBoxShadow('0 0 20px white');
+    assert.ok(namedShadow);
+    assert.doesNotMatch(namedShadow, /\bwhite\b/i);
 
     const mixed = palette.transformBoxShadow('rgba(0, 0, 0, 0.2) 0px 2px 6px, rgb(232, 234, 237) 0px 1px 0px inset');
     assert.ok(mixed);

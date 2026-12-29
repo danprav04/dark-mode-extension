@@ -14,7 +14,9 @@ node_modules/
 coverage/
 test-artifacts/
 
-# Packaged extension artifacts
+# Packaged extension artifacts & Chrome generated cache
 *.zip
 *.crx
 *.pem
+_metadata/
+dist-cws/

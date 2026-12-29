@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "AutoDark",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Probes each website first and applies dark mode only to light sites. Includes one-click exceptions and gentle visual tuning.",
   "minimum_chrome_version": "128",
   "permissions": [
     "storage",
     "activeTab",
+    "scripting",
     "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [

@@ -33,8 +33,10 @@
   const PDF_MARGIN_DARK_HEX = '#28292a';
   const ROOT_ATTR = 'data-autodark';
   const FILL_ATTR = 'data-autodark-fill';
+  const READY_ATTR = 'data-autodark-ready';
   const FREEZE_ATTR = 'data-autodark-freeze';
   const MONO_LOGO_ATTR = 'data-autodark-mono-logo';
+  const DARK_LOGO_ATTR = 'data-autodark-dark-logo';
   const SHADOW_STYLE_ATTR = 'data-autodark-shadow';
   const META_CREATED_ATTR = 'data-autodark-meta';
   const META_ORIG_ATTR = 'data-autodark-orig-color';
@@ -75,7 +77,7 @@
   const ALL_AD_ATTRS = [
     AD_BG, AD_FG, AD_BI, AD_BD, AD_BDT, AD_BDR, AD_BDB, AD_BDL,
     AD_OL, AD_BS, AD_FILL, AD_STROKE, AD_BF, AD_AF, AD_BFC, AD_AFC,
-    AD_BF_BI, AD_AF_BI, AD_BF_BS, AD_AF_BS, AD_FLT, AD_BF_FLT, AD_AF_FLT, AD_PH, MONO_LOGO_ATTR,
+    AD_BF_BI, AD_AF_BI, AD_BF_BS, AD_AF_BS, AD_FLT, AD_BF_FLT, AD_AF_FLT, AD_PH, MONO_LOGO_ATTR, DARK_LOGO_ATTR,
   ];
 
   const SKIP_TAGS = new Set([
@@ -145,6 +147,15 @@
     color: #e4e7ed;
   }
 
+  html[${ROOT_ATTR}="on"][${FILL_ATTR}="1"]:not(:has(:fullscreen)) {
+    background-color: #131519 !important;
+  }
+
+  html[${ROOT_ATTR}="on"]:not([${READY_ATTR}]):not(:has(:fullscreen)) body {
+    background-color: #131519 !important;
+    color: #e4e7ed !important;
+  }
+
   :where(html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) body) {
     color: #e4e7ed;
   }
@@ -167,6 +178,11 @@
   /* Lift dark monochrome transparent logos so they stay crisp on dark headers. */
   html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) img[${MONO_LOGO_ATTR}="1"] {
     filter: invert(0.92) brightness(1.06) !important;
+  }
+
+  /* Hue-preserving lift for dark tinted transparent brand logos (e.g. navy wordmarks on dark headers). */
+  html[${ROOT_ATTR}="on"]:not(:has(:fullscreen)) img[${DARK_LOGO_ATTR}="1"] {
+    filter: invert(0.92) hue-rotate(180deg) brightness(1.12) saturate(1.15) !important;
   }
 
   /* Ensure input/textarea placeholders remain clearly legible on darkened fields. */
@@ -218,7 +234,8 @@
     color-scheme: light !important;
     background-color: transparent !important;
   }
-  html[${ROOT_ATTR}="on"] [${MONO_LOGO_ATTR}="1"] {
+  html[${ROOT_ATTR}="on"] [${MONO_LOGO_ATTR}="1"],
+  html[${ROOT_ATTR}="on"] [${DARK_LOGO_ATTR}="1"] {
     filter: none !important;
   }
 }
@@ -229,7 +246,7 @@
     const key = `${attr}:${token}:${pseudo}`;
     if (ruleRegistry.has(key)) return false;
     const rootSel = `html[${ROOT_ATTR}="on"]:not(:has(:fullscreen))`;
-    const selector = attr === AD_BG
+    const selector = attr === AD_BG || attr === AD_BI
       ? `${rootSel}[${attr}="${token}"]${HIGH_SPEC}${pseudo},${rootSel} [${attr}="${token}"]${HIGH_SPEC}${pseudo}`
       : `${rootSel} [${attr}="${token}"]${HIGH_SPEC}${pseudo}`;
     ruleRegistry.set(key, `${selector}{${property}:${value} !important;}`);
@@ -257,6 +274,7 @@
       `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea, select, button){color-scheme:dark;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) :is(input, textarea)[${AD_PH}="1"]${HIGH_SPEC}::placeholder{color:#939ba8 !important;opacity:1 !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) img[${MONO_LOGO_ATTR}="1"]${HIGH_SPEC}{filter:invert(0.92) brightness(1.06) !important;}`,
+      `:host-context(html[${ROOT_ATTR}="on"]) img[${DARK_LOGO_ATTR}="1"]${HIGH_SPEC}{filter:invert(0.92) hue-rotate(180deg) brightness(1.12) saturate(1.15) !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) *{scrollbar-color:#3f4552 #14161b !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) *${HIGH_SPEC}::-webkit-scrollbar-track{background-color:#14161b !important;box-shadow:none !important;}`,
       `:host-context(html[${ROOT_ATTR}="on"]) *${HIGH_SPEC}::-webkit-scrollbar-thumb{background-color:#3f4552 !important;border-color:#14161b !important;}`,
@@ -349,6 +367,27 @@
     const css = buildThemeCss(settings);
     if (style.textContent !== css) {
       style.textContent = css;
+    }
+  }
+
+  /**
+   * Marks the document as evaluated so the pre-paint anti-flash veil lifts atomically.
+   * Freezes CSS transitions across the reveal flush so pages never animate from a veiled state.
+   */
+  function setReadyState(doc, value) {
+    const html = doc && doc.documentElement;
+    if (!html) return;
+    const nextVal = value ? String(value) : 'ready';
+    if (!html.hasAttribute(READY_ATTR)) {
+      const hadFreeze = html.hasAttribute(FREEZE_ATTR);
+      if (!hadFreeze) html.setAttribute(FREEZE_ATTR, '1');
+      html.setAttribute(READY_ATTR, nextVal);
+      if (doc.body && doc.defaultView && typeof doc.defaultView.getComputedStyle === 'function') {
+        void doc.defaultView.getComputedStyle(doc.body).opacity;
+      }
+      if (!hadFreeze) html.removeAttribute(FREEZE_ATTR);
+    } else if (html.getAttribute(READY_ATTR) !== nextVal) {
+      html.setAttribute(READY_ATTR, nextVal);
     }
   }
 
@@ -630,16 +669,25 @@
     return !lower.includes('data:image/svg+xml') && !/\.svg(?:[?#"' )]|$)/i.test(lower);
   }
 
+  function isUrlMaskImage(style) {
+    if (!style) return false;
+    const mask = style.maskImage || style.webkitMaskImage || '';
+    if (!mask || mask === 'none') return false;
+    return /url\(/i.test(mask);
+  }
+
   /**
    * Lifts monochrome dark inline data:image/svg+xml icon backgrounds (e.g. menu arrows)
    * onto a readable light shade when rendered on a dark surface. Leaves colorful or light SVGs untouched.
    */
   function liftDarkSvgDataUrl(bgImage, liftedHex = '#d4d8e0') {
     if (!bgImage || typeof bgImage !== 'string' || !/data:image\/svg\+xml/i.test(bgImage)) return null;
-    const urlRe = /url\(\s*(['"]?)(data:image\/svg\+xml[^)'"]*)\1\s*\)/gi;
+    const urlRe = /url\(\s*(?:"(data:image\/svg\+xml[^"]*)"|'(data:image\/svg\+xml[^']*)'|(data:image\/svg\+xml[^)\s]+))\s*\)/gi;
     let changed = false;
 
-    const rewritten = bgImage.replace(urlRe, (fullMatch, _quote, dataUrl) => {
+    const rewritten = bgImage.replace(urlRe, (fullMatch, dqUrl, sqUrl, bareUrl) => {
+      const dataUrl = dqUrl || sqUrl || bareUrl;
+      if (!dataUrl) return fullMatch;
       const commaIdx = dataUrl.indexOf(',');
       if (commaIdx === -1) return fullMatch;
       const meta = dataUrl.slice(0, commaIdx);
@@ -652,11 +700,12 @@
           svgText = decodeURIComponent(payload);
         }
       } catch {
-        return fullMatch;
+        if (/<svg\b/i.test(payload)) svgText = payload;
+        else return fullMatch;
       }
       if (!/<svg\b/i.test(svgText)) return fullMatch;
 
-      const colorAttrRe = /((?:fill|stroke)\s*[:=]\s*['"]?)([^'";\s)>]+)(['"]?)/gi;
+      const colorAttrRe = /((?:fill|stroke)\s*[:=]\s*['"]?)((?:rgba?|hsla?|hwb|oklch|oklab|color)\([^)]*\)|[^'";\s)}>]+)(['"]?)/gi;
       let sawColor = false;
       let abort = false;
       const updated = svgText.replace(colorAttrRe, (m, prefix, rawVal, suffix) => {
@@ -687,6 +736,65 @@
       }
       changed = true;
       return `url("data:image/svg+xml,${encodeURIComponent(finalSvg)}")`;
+    });
+
+    return changed ? rewritten : null;
+  }
+
+  /**
+   * Darkens light neutral stops inside large data:image/svg+xml backgrounds
+   * (e.g. ambient SVG gradient banners). Leaves colorful or small icons untouched.
+   */
+  function darkenLightSvgDataUrl(bgImage) {
+    if (!bgImage || typeof bgImage !== 'string' || !/data:image\/svg\+xml/i.test(bgImage)) return null;
+    const urlRe = /url\(\s*(?:"(data:image\/svg\+xml[^"]*)"|'(data:image\/svg\+xml[^']*)'|(data:image\/svg\+xml[^)\s]+))\s*\)/gi;
+    let changed = false;
+
+    const rewritten = bgImage.replace(urlRe, (fullMatch, dqUrl, sqUrl, bareUrl) => {
+      const dataUrl = dqUrl || sqUrl || bareUrl;
+      if (!dataUrl) return fullMatch;
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) return fullMatch;
+      const meta = dataUrl.slice(0, commaIdx);
+      const payload = dataUrl.slice(commaIdx + 1);
+      let svgText;
+      try {
+        if (/;base64/i.test(meta) && typeof atob === 'function') {
+          svgText = atob(payload);
+        } else {
+          svgText = decodeURIComponent(payload);
+        }
+      } catch {
+        if (/<svg\b/i.test(payload)) svgText = payload;
+        else return fullMatch;
+      }
+      if (!/<svg\b/i.test(svgText) || !/(?:linearGradient|radialGradient|stop-color)/i.test(svgText)) {
+        return fullMatch;
+      }
+
+      const stopRe = /((?:stop-color|fill)\s*[:=]\s*['"]?)((?:rgba?|hsla?|hwb|oklch|oklab|color)\([^)]*\)|[^'";\s)}>]+)(['"]?)/gi;
+      let sawDarkened = false;
+      let abort = false;
+      const updated = svgText.replace(stopRe, (m, prefix, rawVal, suffix) => {
+        const lower = rawVal.trim().toLowerCase();
+        if (lower === 'none' || lower === 'transparent' || lower === 'currentcolor' || lower === 'inherit' || lower.startsWith('url(')) {
+          return m;
+        }
+        const parsed = colorApi.parseColor(rawVal);
+        if (!parsed) return m;
+        const { s } = paletteApi.rgbToHsl(parsed);
+        if (s >= 0.25) {
+          abort = true;
+          return m;
+        }
+        const dark = paletteApi.transformBackground(parsed, { isSmallInteractive: false });
+        if (!dark) return m;
+        sawDarkened = true;
+        return `${prefix}${dark}${suffix}`;
+      });
+      if (abort || !sawDarkened) return fullMatch;
+      changed = true;
+      return `url("data:image/svg+xml,${encodeURIComponent(updated)}")`;
     });
 
     return changed ? rewritten : null;
@@ -820,9 +928,22 @@
         parentAnchor && ((!isSmallInteractive && rect.width >= 260 && rect.height >= 120) || insideAnchoredCard),
       );
 
-      // Background color
+      // Background color (including lifting dark monochrome CSS mask-image icons on dark surfaces)
+      const isMaskIcon =
+        isUrlMaskImage(style) &&
+        !preservedBrightSet.has(el) &&
+        colorApi.luminance(parentBg) < 0.35 &&
+        rect.width > 0 && rect.height > 0 && rect.width <= 64 && rect.height <= 64;
       const parsedBg = colorApi.parseColor(style.backgroundColor);
-      if (parsedBg && parsedBg.a >= 0.05) {
+      if (isMaskIcon && parsedBg && parsedBg.a >= 0.25) {
+        const { s, l } = paletteApi.rgbToHsl(parsedBg);
+        if (s < 0.22 && l < 0.56) {
+          const liftedMask = paletteApi.transformText(parsedBg, parentBg) || '#d4d8e0';
+          queueColorAttr(AD_BG, 'background-color', liftedMask);
+        } else {
+          attrRemovals.push(AD_BG);
+        }
+      } else if (parsedBg && parsedBg.a >= 0.05) {
         const darkBg = paletteApi.transformBackground(parsedBg, {
           isSmallInteractive,
           surfaceAnchor: canHarmonize ? parentAnchor : null,
@@ -855,9 +976,11 @@
         if (parentWasPreservedBright) preservedBrightSet.add(el);
       }
 
-      // Background gradient or small monochrome dark icon URL (keep raster url() photos untouched)
+      // Background gradient, large light SVG gradient backdrop, or small monochrome dark icon URL
       const bgImg = style.backgroundImage;
       if (bgImg && bgImg !== 'none') {
+        const hasGradient = bgImg.includes('gradient(');
+        const hasRasterUrl = isRasterUrlBg(bgImg);
         if (
           isBlackIconBgImage(bgImg) &&
           !preservedBrightSet.has(el) &&
@@ -869,10 +992,7 @@
         ) {
           attrRemovals.push(AD_BI);
           queueColorAttr(AD_FLT, 'filter', DARK_ICON_FILTER);
-        } else if (isRasterUrlBg(bgImg) && (!parsedBg || parsedBg.a < 0.5)) {
-          hasPhotoBg = true;
-          attrRemovals.push(AD_BI, AD_FLT);
-        } else if (bgImg.includes('gradient(') && !isRasterUrlBg(bgImg)) {
+        } else if (hasGradient) {
           const darkGrad = paletteApi.transformGradient(bgImg);
           if (darkGrad) {
             queueColorAttr(AD_BI, 'background-image', darkGrad);
@@ -882,7 +1002,13 @@
           } else {
             attrRemovals.push(AD_BI);
           }
+          if (hasRasterUrl && (!parsedBg || parsedBg.a < 0.5)) {
+            hasPhotoBg = true;
+          }
           attrRemovals.push(AD_FLT);
+        } else if (hasRasterUrl && (!parsedBg || parsedBg.a < 0.5)) {
+          hasPhotoBg = true;
+          attrRemovals.push(AD_BI, AD_FLT);
         } else if (
           /data:image\/svg\+xml/i.test(bgImg) &&
           !preservedBrightSet.has(el) &&
@@ -891,6 +1017,11 @@
         ) {
           const liftedSvgBg = liftDarkSvgDataUrl(bgImg, '#d4d8e0');
           if (liftedSvgBg) queueColorAttr(AD_BI, 'background-image', liftedSvgBg);
+          else attrRemovals.push(AD_BI);
+          attrRemovals.push(AD_FLT);
+        } else if (/data:image\/svg\+xml/i.test(bgImg) && !preservedBrightSet.has(el)) {
+          const darkSvgBg = darkenLightSvgDataUrl(bgImg);
+          if (darkSvgBg) queueColorAttr(AD_BI, 'background-image', darkSvgBg);
           else attrRemovals.push(AD_BI);
           attrRemovals.push(AD_FLT);
         } else {
@@ -977,7 +1108,20 @@
         const ps = win.getComputedStyle(el, pseudo);
         if (ps && ps.content && ps.content !== 'none' && ps.content !== 'normal') {
           const pBg = colorApi.parseColor(ps.backgroundColor);
-          const darkPBg = pBg && pBg.a >= 0.05 ? paletteApi.transformBackground(pBg, { isSmallInteractive: true }) : null;
+          const isPseudoMaskIcon =
+            isUrlMaskImage(ps) &&
+            !preservedBrightSet.has(el) &&
+            colorApi.luminance(elBg) < 0.35 &&
+            !(parseFloat(ps.width) > 64 || parseFloat(ps.height) > 64);
+          let darkPBg = null;
+          if (isPseudoMaskIcon && pBg && pBg.a >= 0.25) {
+            const { s, l } = paletteApi.rgbToHsl(pBg);
+            if (s < 0.22 && l < 0.56) {
+              darkPBg = paletteApi.transformText(pBg, elBg) || '#d4d8e0';
+            }
+          } else if (pBg && pBg.a >= 0.05) {
+            darkPBg = paletteApi.transformBackground(pBg, { isSmallInteractive: true });
+          }
           if (darkPBg) queueColorAttr(bgAttr, 'background-color', darkPBg, pseudo);
           else attrRemovals.push(bgAttr);
 
@@ -986,7 +1130,7 @@
             : (pBg && pBg.a >= 0.05 ? colorApi.composite(pBg, elBg) : elBg);
 
           const pBi = ps.backgroundImage;
-          let darkPBi = pBi && pBi !== 'none' && pBi.includes('gradient(') && !isRasterUrlBg(pBi)
+          let darkPBi = pBi && pBi !== 'none' && pBi.includes('gradient(')
             ? paletteApi.transformGradient(pBi)
             : null;
           if (darkPBi) {
@@ -1001,6 +1145,11 @@
             !(parseFloat(ps.width) > 64 || parseFloat(ps.height) > 64)
           ) {
             darkPBi = liftDarkSvgDataUrl(pBi, '#d4d8e0');
+            if (darkPBi) queueColorAttr(biAttr, 'background-image', darkPBi, pseudo);
+            else attrRemovals.push(biAttr);
+            attrRemovals.push(fltAttr);
+          } else if (pBi && /data:image\/svg\+xml/i.test(pBi) && !preservedBrightSet.has(el)) {
+            darkPBi = darkenLightSvgDataUrl(pBi);
             if (darkPBi) queueColorAttr(biAttr, 'background-image', darkPBi, pseudo);
             else attrRemovals.push(biAttr);
             attrRemovals.push(fltAttr);
@@ -1031,9 +1180,17 @@
       }
     } else if ((isSvgChild || isSvgRoot) && !parentWasPreservedBright && !isInsideQrCode(el)) {
       effectiveBgMap.set(el, parentBg);
-      // Lift monochrome dark/gray inline SVG icon paths (e.g. #111, #3c4043, #495057, #6c757d) on darkened surfaces.
+      // Lift monochrome dark/gray inline SVG icon paths & currentColor (for <use>/<symbol> sprites) on darkened surfaces.
       const parentIsDark = colorApi.luminance(parentBg) < 0.35;
       if (parentIsDark) {
+        const svgColor = colorApi.parseColor(style.color);
+        if (svgColor && svgColor.a >= 0.25) {
+          const { s, l } = paletteApi.rgbToHsl(svgColor);
+          if (s < 0.22 && l < 0.56) {
+            const liftedColor = paletteApi.transformText(svgColor, parentBg) || '#d4d8e0';
+            queueColorAttr(AD_FG, 'color', liftedColor);
+          }
+        }
         const fill = colorApi.parseColor(style.fill);
         if (fill && fill.a >= 0.25) {
           const { s, l } = paletteApi.rgbToHsl(fill);
@@ -1179,9 +1336,36 @@
         elements = extraElements.slice(0, MAX_EXTRA_ELEMENTS);
       } else {
         const all = [html, doc.body, ...doc.body.querySelectorAll('*')];
-        elements = all.slice(0, MAX_INITIAL_ELEMENTS);
         if (all.length > MAX_INITIAL_ELEMENTS) {
-          remaining = all.slice(MAX_INITIAL_ELEMENTS, MAX_TOTAL_INITIAL_ELEMENTS);
+          const initialSet = new Set(all.slice(0, MAX_INITIAL_ELEMENTS));
+          // Pull late-in-DOM modals, dialogs, and popovers (e.g. React portals / cookie banners)
+          // into the first synchronous pass so they are already dark when the veil lifts.
+          const extraPriority = [];
+          const overlays = doc.body.querySelectorAll('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], [popover]');
+          for (let i = 0; i < overlays.length && extraPriority.length < 600; i++) {
+            const ov = overlays[i];
+            if (!ov || ov.nodeType !== 1) continue;
+            if (!initialSet.has(ov)) {
+              initialSet.add(ov);
+              extraPriority.push(ov);
+            }
+            if (typeof ov.querySelectorAll === 'function') {
+              const sub = ov.querySelectorAll('*');
+              for (let j = 0; j < sub.length && extraPriority.length < 600; j++) {
+                const ch = sub[j];
+                if (ch && ch.nodeType === 1 && !initialSet.has(ch)) {
+                  initialSet.add(ch);
+                  extraPriority.push(ch);
+                }
+              }
+            }
+          }
+          elements = all.slice(0, MAX_INITIAL_ELEMENTS).concat(extraPriority);
+          const prioritySet = extraPriority.length > 0 ? new Set(extraPriority) : null;
+          const tail = all.slice(MAX_INITIAL_ELEMENTS, MAX_TOTAL_INITIAL_ELEMENTS);
+          remaining = prioritySet ? tail.filter((node) => !prioritySet.has(node)) : tail;
+        } else {
+          elements = all;
         }
       }
 
@@ -1309,6 +1493,53 @@
     return (darkOpaque / opaque) >= 0.88 && (monoOpaque / opaque) >= 0.88;
   }
 
+  /**
+   * Detects dark single-hue transparent <img> brand logos (e.g. navy blue university wordmarks
+   * like Technion #003366) so a hue-preserving invert+hue-rotate lifts them cleanly on dark headers.
+   */
+  function isDarkTintedLogoPixels(rgba) {
+    if (!rgba || rgba.length < 4) return false;
+    const totalPixels = rgba.length / 4;
+    let transparent = 0;
+    let opaque = 0;
+    let darkOpaque = 0;
+    let chromatic = 0;
+    let refHue = null;
+    let sameHue = 0;
+
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i];
+      const g = rgba[i + 1];
+      const b = rgba[i + 2];
+      const a = rgba[i + 3];
+      if (a < 32) {
+        transparent++;
+        continue;
+      }
+      if (a < 128) continue;
+      opaque++;
+      const lum = colorApi.luminance({ r, g, b, a: 1 });
+      if (lum < 0.14) darkOpaque++;
+      const { h, s } = paletteApi.rgbToHsl({ r, g, b, a: 1 });
+      if (s >= 0.22) {
+        chromatic++;
+        if (refHue === null) {
+          refHue = h;
+          sameHue++;
+        } else {
+          const diff = Math.abs(h - refHue);
+          if (Math.min(diff, 360 - diff) <= 35) sameHue++;
+        }
+      }
+    }
+
+    if (opaque < 6) return false;
+    if ((transparent / totalPixels) < 0.22) return false;
+    if ((darkOpaque / opaque) < 0.88) return false;
+    if (chromatic === 0) return false;
+    return (sameHue / chromatic) >= 0.8;
+  }
+
   function markMonochromeLogos(win, doc, extraImages = null) {
     const html = doc.documentElement;
     if (!html || html.getAttribute(ROOT_ATTR) !== 'on' || !doc.body || typeof doc.createElement !== 'function') {
@@ -1325,7 +1556,7 @@
     for (let i = 0; i < limit; i++) {
       const img = imgs[i];
       if (!img || img.tagName !== 'IMG') continue;
-      if (scannedLogoNodes.has(img) || img.hasAttribute(MONO_LOGO_ATTR)) continue;
+      if (scannedLogoNodes.has(img) || img.hasAttribute(MONO_LOGO_ATTR) || img.hasAttribute(DARK_LOGO_ATTR)) continue;
       if (!img.complete || img.naturalWidth < 6 || img.naturalHeight < 6) continue;
 
       const meta = `${img.alt || ''} ${img.className || ''} ${img.id || ''} ${img.getAttribute('src') || ''}`;
@@ -1366,6 +1597,9 @@
         if (isMonochromeDarkLogoPixels(data)) {
           img.setAttribute(MONO_LOGO_ATTR, '1');
           tagged++;
+        } else if (isDarkTintedLogoPixels(data)) {
+          img.setAttribute(DARK_LOGO_ATTR, '1');
+          tagged++;
         }
       } catch {
         // Cross-origin image without CORS headers: only invert explicit monochrome dark Material icon URLs.
@@ -1392,8 +1626,10 @@
     PDF_TOOLBAR_HEIGHT_PX,
     ROOT_ATTR,
     FILL_ATTR,
+    READY_ATTR,
     FREEZE_ATTR,
     MONO_LOGO_ATTR,
+    DARK_LOGO_ATTR,
     buildRootFilter,
     buildThemeCss,
     buildPdfSvgFilterMarkup,
@@ -1403,6 +1639,7 @@
     applyPdfTheme,
     updateThemeCss,
     updatePdfTheme,
+    setReadyState,
     ensureStyleInHead,
     removeTheme,
     removePdfTheme,
@@ -1410,8 +1647,10 @@
     applyDynamicStyles,
     rewriteAccessibleStylesheets,
     isMonochromeDarkLogoPixels,
+    isDarkTintedLogoPixels,
     isBlackIconUrl,
     liftDarkSvgDataUrl,
+    darkenLightSvgDataUrl,
     markMonochromeLogos,
     setShadowRootListener,
   };

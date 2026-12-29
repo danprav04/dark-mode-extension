@@ -1,0 +1,46 @@
+/* AutoDark pre-paint anti-flash shield — active only before AutoDark finishes probing/styling. */
+@media screen {
+  @keyframes autodark-veil-failsafe {
+    0%, 99% {
+      opacity: 1;
+      visibility: visible;
+    }
+    100% {
+      opacity: 0;
+      visibility: hidden;
+    }
+  }
+
+  html:not([data-autodark-ready]) {
+    color-scheme: dark !important;
+    background-color: #131519 !important;
+  }
+
+  html:not([data-autodark-ready])::after {
+    content: "" !important;
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 2147483647 !important;
+    background-color: #131519 !important;
+    pointer-events: none !important;
+    display: block !important;
+    border: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    transform: none !important;
+    filter: none !important;
+    clip-path: none !important;
+    opacity: 1;
+    visibility: visible;
+    animation: autodark-veil-failsafe 1.2s step-end forwards !important;
+  }
+
+  html[data-autodark-freeze="1"],
+  html[data-autodark-freeze="1"] *,
+  html[data-autodark-freeze="1"] *::before,
+  html[data-autodark-freeze="1"] *::after {
+    transition: none !important;
+  }
+}
